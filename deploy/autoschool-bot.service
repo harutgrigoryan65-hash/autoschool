@@ -1,0 +1,20 @@
+# /etc/systemd/system/autoschool-bot.service
+[Unit]
+Description=Autoschool (driving test) Telegram bot
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+User=autoschool
+Group=autoschool
+WorkingDirectory=/opt/autoschool/app
+Environment=TZ=Asia/Yerevan
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/autoschool/app/.venv/bin/python run.py
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

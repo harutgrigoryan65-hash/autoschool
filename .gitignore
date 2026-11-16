@@ -1,0 +1,23 @@
+# Секреты — только на сервере / локально, в git не попадают
+.env
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Системное и редакторы
+.DS_Store
+.idea/
+.vscode/
+*.log
+
+# Тесты (вопросы) — не публикуются
+AllTests/
+all_questions.json
+fetch_and_parse.py
+
+# Личные заметки и разовые скрипты
+INFOimport.txt
+write_random_mode.py
