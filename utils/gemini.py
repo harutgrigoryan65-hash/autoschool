@@ -180,9 +180,10 @@ def _ask_gemini_advice_sync(api_key: str, model: str, question_text: str, answer
     requested_model = _normalize_model_name(model)
     fallback_models = [
         requested_model,
-        "gemini-1.5-flash",
-        "gemini-1.5-flash-latest",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
         "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
     ]
     # убираем дубли, сохраняя порядок
     seen = set()
