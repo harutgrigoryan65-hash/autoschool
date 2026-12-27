@@ -5,6 +5,7 @@ import asyncio
 import time
 
 from config import SUPER_ADMIN_IDS
+from keyboards.answers import answer_rows, answers_on_buttons, next_button
 from utils.db import (
     consume_user_ai_quota,
     get_cached_ai_advice,
@@ -34,8 +35,6 @@ AI_PREPARE_MIN_SECONDS = 0.8
 AI_FINALIZING_MIN_SECONDS = 0.9
 SETTINGS_CACHE_TTL_SECONDS = 15.0
 USER_CACHE_TTL_SECONDS = 20.0
-
-NUM_EMOJI = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
 
 
 _SETTINGS_CACHE: dict[str, tuple[float, dict]] = {}
@@ -161,12 +160,6 @@ async def _animate_ai_loading(callback: CallbackQuery, question: dict, loading_s
     return task
 
 
-def _num_icon(index: int) -> str:
-    if 0 <= index < len(NUM_EMOJI):
-        return NUM_EMOJI[index]
-    return f"{index + 1}."
-
-
 def _build_language_picker_keyboard(lang: str) -> InlineKeyboardMarkup:
     hy_text = "✅ 🇦🇲" if lang == "hy" else "🇦🇲 Հայերեն"
     ru_text = "✅ 🇷🇺" if lang == "ru" else "🇷🇺 Русский"
@@ -195,14 +188,15 @@ def _build_question_text(question: dict, selected: int | None = None) -> str:
     lines.append(f"<b>📘 Test {question['test']}</b>")
     lines.append("<b>❓ Հարց</b>")
     lines.append(question["question"])
+    if selected is None and answers_on_buttons(question["answers"]):
+        return "\n".join(lines)
     lines.append("────────────")
     lines.append("<b>Պատասխանների տարբերակներ</b>")
     lines.append("")
 
     for i, answer in enumerate(question["answers"]):
-        icon = _num_icon(i)
         if selected is None:
-            lines.append(f"{icon} {answer}")
+            lines.append(f"<b>{i + 1}.</b> {answer}")
         else:
             if i == question["correct"]:
                 marker = "🟢"
@@ -210,37 +204,21 @@ def _build_question_text(question: dict, selected: int | None = None) -> str:
                 marker = "🔴"
             else:
                 marker = "⚪"
-            lines.append(f"{icon} {marker} {answer}")
+            lines.append(f"{marker} {answer}")
 
     return "\n".join(lines)
 
 
-def _build_nav_row(index: int) -> list[InlineKeyboardButton]:
-    return [
-        InlineKeyboardButton(text="⬅️ Նախորդ", callback_data="rnd_prev"),
-        InlineKeyboardButton(text="➡️ Հաջորդ", callback_data="rnd_next"),
-        InlineKeyboardButton(text="🏠 Ելք", callback_data="rnd_exit"),
-    ]
-
-
 def build_answers_keyboard(question: dict, index: int, show_ai_button: bool = False) -> InlineKeyboardMarkup:
-    # Компактные красивые кнопки-номера, полный текст вариантов уже в сообщении
-    answer_buttons = [
-        InlineKeyboardButton(text=_num_icon(i), callback_data=f"rnd:{question['id']}:{i}")
-        for i, _ in enumerate(question["answers"])
+    rows = answer_rows(question["answers"], f"rnd:{question['id']}")
+    small = [
+        InlineKeyboardButton(text="⬅️ Նախորդ", callback_data="rnd_prev"),
+        InlineKeyboardButton(text="Հաջորդ ➡️", callback_data="rnd_next"),
     ]
-
-    rows: list[list[InlineKeyboardButton]] = []
-    chunk = 4
-    for i in range(0, len(answer_buttons), chunk):
-        rows.append(answer_buttons[i : i + chunk])
-
-    rows.append(_build_nav_row(index))
-
+    exit_row = [InlineKeyboardButton(text="🏠 Ելք", callback_data="rnd_exit")]
     if show_ai_button:
-        rows.append([InlineKeyboardButton(text="🤖 AI Ասիստենտ", callback_data=f"rnd_advice:{question['id']}")])
-
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+        exit_row.insert(0, InlineKeyboardButton(text="🤖 Խորհուրդ", callback_data=f"rnd_advice:{question['id']}"))
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, small, exit_row])
 
 
 def build_result_keyboard(
@@ -248,11 +226,13 @@ def build_result_keyboard(
     show_ai_button: bool = False,
     ai_callback_data: str | None = None,
 ) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = []
+    small = [
+        InlineKeyboardButton(text="⬅️ Նախորդ", callback_data="rnd_prev"),
+        InlineKeyboardButton(text="🏠 Ելք", callback_data="rnd_exit"),
+    ]
     if show_ai_button and ai_callback_data:
-        rows.append([InlineKeyboardButton(text="🤖 AI խորհուրդ", callback_data=ai_callback_data)])
-    rows.append(_build_nav_row(index))
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+        small.insert(1, InlineKeyboardButton(text="🤖 Ինչո՞ւ", callback_data=ai_callback_data))
+    return InlineKeyboardMarkup(inline_keyboard=[[next_button("rnd_next")], small])
 
 
 def build_ai_restore_keyboard(question_id: int) -> InlineKeyboardMarkup:

@@ -12,7 +12,8 @@ from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton
 
 from bot.states import ExamFlow
 from config import SUPER_ADMIN_IDS
-from keyboards.main_menu import get_main_menu_keyboard, scene_row
+from keyboards.answers import answer_lines, answer_rows, next_button
+from keyboards.main_menu import get_main_menu_keyboard, scene_buttons
 from utils.clips import has_clip, play_scene, send_scene
 from utils.db import (
     add_active_exam_answer,
@@ -415,37 +416,34 @@ def _build_exam_info_keyboard(test_number: int, back_callback: str | None = None
     )
 
 
-def _build_exam_answers_keyboard(question_index: int, answers_count: int, show_ai_button: bool) -> InlineKeyboardMarkup:
-    buttons = [
-        InlineKeyboardButton(text=str(i + 1), callback_data=f"exam_ans:{question_index}:{i}")
-        for i in range(answers_count)
-    ]
-    rows = [buttons]
+def _finish_button() -> InlineKeyboardButton:
+    return InlineKeyboardButton(text="Ավարտել", callback_data="exam_finish_now")
+
+
+def _build_exam_answers_keyboard(question_index: int, answers: list[str], show_ai_button: bool) -> InlineKeyboardMarkup:
+    small = [_finish_button()]
     if show_ai_button:
-        rows.append([InlineKeyboardButton(text="🤖 AI խորհուրդ", callback_data=f"exam_advice:{question_index}")])
-    rows.append([InlineKeyboardButton(text="🛑 Ավարտել քննությունը", callback_data="exam_finish_now")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+        small.insert(0, InlineKeyboardButton(text="🤖 Խորհուրդ", callback_data=f"exam_advice:{question_index}"))
+    return InlineKeyboardMarkup(inline_keyboard=[*answer_rows(answers, f"exam_ans:{question_index}"), small])
 
 
 def _build_exam_result_keyboard(
     auto_next: bool,
     show_ai_button: bool = False,
     ai_callback_data: str | None = None,
+    scene: list[InlineKeyboardButton] | None = None,
+    is_last: bool = False,
 ) -> InlineKeyboardMarkup:
+    small = list(scene or [])
+    if is_last:  # тест закончен, итог приходит следующим сообщением
+        return InlineKeyboardMarkup(inline_keyboard=[small] if small else [])
     if auto_next:
         return InlineKeyboardMarkup(inline_keyboard=[])
 
-    rows: list[list[InlineKeyboardButton]] = []
     if show_ai_button and ai_callback_data:
-        rows.append([InlineKeyboardButton(text="🤖 AI խորհուրդ", callback_data=ai_callback_data)])
-
-    rows.extend(
-        [
-            [InlineKeyboardButton(text="➡️ Հաջորդ հարց", callback_data="exam_next")],
-            [InlineKeyboardButton(text="🛑 Ավարտել քննությունը", callback_data="exam_finish_now")],
-        ]
-    )
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+        small.append(InlineKeyboardButton(text="🤖 Ինչո՞ւ", callback_data=ai_callback_data))
+    small.append(_finish_button())
+    return InlineKeyboardMarkup(inline_keyboard=[[next_button("exam_next")], small])
 
 
 def _build_exam_finish_keyboard(test_number: int, has_wrong: bool) -> InlineKeyboardMarkup:
@@ -487,9 +485,7 @@ def _build_wrong_review_text(item: dict, pos: int, total_wrong: int) -> str:
 
 def _build_exam_question_text(question: dict, index: int, total: int, selected: int | None = None) -> str:
     if selected is None:
-        lines = [f"<b>Հարց {index + 1}/{total}</b>", question["question"], ""]
-        for i, answer in enumerate(question["answers"]):
-            lines.append(f"{i + 1}) {answer}")
+        lines = [f"<b>Հարց {index + 1}/{total}</b>", question["question"], *answer_lines(question["answers"])]
         return "\n".join(lines)
 
     # Компактный вид после ответа: только вопрос и варианты
@@ -501,7 +497,7 @@ def _build_exam_question_text(question: dict, index: int, total: int, selected: 
             marker = "🔴"
         else:
             marker = "⚪"
-        lines.append(f"{i + 1}) {marker} {answer}")
+        lines.append(f"{marker} {answer}")
 
     return "\n".join(lines)
 
@@ -576,7 +572,7 @@ async def _send_exam_question(callback: CallbackQuery, session: dict) -> None:
     text = _build_exam_question_text(q, idx, total)
     user_id = callback.from_user.id
     can_use_ai = _can_use_ai(user_id)
-    keyboard = _build_exam_answers_keyboard(idx, len(q["answers"]), show_ai_button=can_use_ai)
+    keyboard = _build_exam_answers_keyboard(idx, q["answers"], show_ai_button=can_use_ai)
 
     # Сначала новый вопрос, потом убираем прежний: в чате всегда один вопрос и нет пустой паузы.
     sent = await send_scene(callback.message, q, text, keyboard) if has_clip(q, user_id) else None
@@ -1002,9 +998,10 @@ async def handle_exam_answer(callback: CallbackQuery, state: FSMContext) -> None
             and bool(settings.get("api_key"))
         )
         ai_callback_data = f"exam_wrong_ai:{question_index}" if show_ai_after_wrong else None
+        is_last = question_index + 1 >= len(session["questions"])
         if with_clip:
-            keyboard = _build_exam_result_keyboard(False, show_ai_after_wrong, ai_callback_data)
-            keyboard.inline_keyboard[:0] = scene_row(int(q["id"]), callback.message.chat.type == "private")
+            scene = scene_buttons(int(q["id"]), callback.message.chat.type == "private")
+            keyboard = _build_exam_result_keyboard(False, show_ai_after_wrong, ai_callback_data, scene, is_last)
             with_clip = await play_scene(callback.message, q, result_text, keyboard)
         if with_clip:
             pass
@@ -1015,6 +1012,7 @@ async def handle_exam_answer(callback: CallbackQuery, state: FSMContext) -> None
                     effective_auto_next,
                     show_ai_button=show_ai_after_wrong,
                     ai_callback_data=ai_callback_data,
+                    is_last=is_last,
                 ),
             )
         else:
@@ -1024,6 +1022,7 @@ async def handle_exam_answer(callback: CallbackQuery, state: FSMContext) -> None
                     effective_auto_next,
                     show_ai_button=show_ai_after_wrong,
                     ai_callback_data=ai_callback_data,
+                    is_last=is_last,
                 ),
             )
     except Exception:
@@ -1157,7 +1156,7 @@ async def exam_back_to_question(callback: CallbackQuery) -> None:
 
     q = session["questions"][q_index]
     text = _build_exam_question_text(q, q_index, len(session["questions"]))
-    keyboard = _build_exam_answers_keyboard(q_index, len(q["answers"]), show_ai_button=_can_use_ai(user_id))
+    keyboard = _build_exam_answers_keyboard(q_index, q["answers"], show_ai_button=_can_use_ai(user_id))
     try:
         if callback.message.photo:
             await callback.message.edit_caption(caption=text, reply_markup=keyboard)

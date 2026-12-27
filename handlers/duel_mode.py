@@ -9,6 +9,7 @@ from aiogram.filters import StateFilter
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.states import DuelFlow
+from keyboards.answers import answer_lines, answer_rows
 from utils.db import (
     fetch_questions_by_test_number,
     fetch_test_numbers,
@@ -53,19 +54,11 @@ def _post_round_keyboard(code: str) -> InlineKeyboardMarkup:
 
 
 def _question_keyboard(code: str, q_index: int, answers: list[str]) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = []
-    for i, _ in enumerate(answers):
-        rows.append([InlineKeyboardButton(text=f"{i + 1}", callback_data=f"duel_ans:{code}:{q_index}:{i}")])
-    rows.append([InlineKeyboardButton(text="⏭️ SKIP ռաունդ", callback_data=f"duel_live_skip:{code}")])
-    rows.append([InlineKeyboardButton(text="🚪 Դուրս գալ սենյակից", callback_data=f"duel_leave:{code}")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def _answers_text(answers: list[str]) -> str:
-    lines = ["Պատասխաններ՝"]
-    for i, ans in enumerate(answers, 1):
-        lines.append(f"{i}) {ans}")
-    return "\n".join(lines)
+    small = [
+        InlineKeyboardButton(text="⏭️ SKIP ռաունդ", callback_data=f"duel_live_skip:{code}"),
+        InlineKeyboardButton(text="🚪 Դուրս գալ", callback_data=f"duel_leave:{code}"),
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=[*answer_rows(answers, f"duel_ans:{code}:{q_index}"), small])
 
 
 def _new_room_code() -> str:
@@ -115,8 +108,7 @@ async def _send_question(bot, room: dict, user_id: int) -> None:
         f"Ռաունդ {room.get('round', 1)}\n"
         f"Հարց {q_index + 1}/{total}\n"
         f"Ճիշտ՝ {pdata['correct']} | Սխալ՝ {pdata['wrong']}\n\n"
-        f"{q['question']}\n\n"
-        f"{_answers_text(q['answers'])}"
+        + "\n".join([q["question"], *answer_lines(q["answers"])])
     )
     keyboard = _question_keyboard(room["code"], q_index, q["answers"])
 
