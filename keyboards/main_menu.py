@@ -30,11 +30,10 @@ def get_start_menu_keyboard(lang: str = "hy", private: bool = True) -> InlineKey
     )
 
 
-def get_cabinet_menu_keyboard(lang: str = "hy", private: bool = True) -> InlineKeyboardMarkup:
+def get_cabinet_menu_keyboard(lang: str = "hy") -> InlineKeyboardMarkup:
     """Меню Личного кабинета - все основные функции"""
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            *_web_exam_rows(lang, private),
             [InlineKeyboardButton(text=tr("menu_random", lang), callback_data="menu_random")],
             [InlineKeyboardButton(text=tr("menu_exam", lang), callback_data="menu_exam")],
             [InlineKeyboardButton(text=tr("menu_duel", lang), callback_data="menu_duel")],
@@ -44,6 +43,6 @@ def get_cabinet_menu_keyboard(lang: str = "hy", private: bool = True) -> InlineK
     )
 
 
-def get_main_menu_keyboard(lang: str = "hy", private: bool = True) -> InlineKeyboardMarkup:
+def get_main_menu_keyboard(lang: str = "hy") -> InlineKeyboardMarkup:
     """Старая функция для обратной совместимости"""
-    return get_cabinet_menu_keyboard(lang, private)
+    return get_cabinet_menu_keyboard(lang)

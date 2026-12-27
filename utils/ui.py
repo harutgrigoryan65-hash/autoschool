@@ -70,7 +70,7 @@ async def send_main_menu(message: Message, user_id: int | None = None) -> None:
 async def send_cabinet_menu(message: Message, user_id: int | None = None) -> None:
     settings, lang, text = await _resolve_menu_payload(message, user_id)
     photo = settings["photo"]
-    keyboard = get_cabinet_menu_keyboard(lang, message.chat.type == "private")
+    keyboard = get_cabinet_menu_keyboard(lang)
 
     if not photo:
         await message.answer(text, reply_markup=keyboard)

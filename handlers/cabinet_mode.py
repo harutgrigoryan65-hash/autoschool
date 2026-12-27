@@ -219,7 +219,7 @@ async def open_cabinet_menu(callback: CallbackQuery) -> None:
     greeting = get_greeting_settings()
     text = build_personal_cabinet_text(lang, user_id)
     photo = greeting["photo"]
-    keyboard = get_cabinet_menu_keyboard(lang, callback.message.chat.type == "private")
+    keyboard = get_cabinet_menu_keyboard(lang)
     
     try:
         if photo:
