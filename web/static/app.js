@@ -84,6 +84,11 @@ async function guarded(action) {
     await action();
   } catch (error) {
     if (error.code === "unauthorized") return signIn(error.bot);
+    if (error.code === "wrong_question") {
+      // Пока окно было открыто, ученик ответил в чате: показываем вопрос, до которого дошли.
+      busy = false;
+      return resume();
+    }
     if (error.code === "unknown_session") {
       remember(null);
       exam = null;
@@ -109,27 +114,102 @@ async function home(message) {
     show(el("p", { class: "error", role: "alert" }, FAILED), el("button", { class: "plain", onclick: () => home() }, "Կրկին փորձել"));
     return;
   }
-  const board = el("section", { class: "board intro" },
-    el("div", {},
-      el("h1", {}, "Վարորդական քննություն"),
-      el("p", {}, "20 հարց, 30 րոպե։ Հանձնելու համար թույլատրվում է 1 սխալ։")),
-    data.demo.length ? el("div", { class: "crossroads" },
-      el("h2", {}, "Խաչմերուկներ անիմացիայով"),
-      el("ol", {}, ...data.demo.map((count, i) => el("li", {},
-        el("button", { class: "primary", "aria-label": `Խաչմերուկներ ${i + 1}, ${count} հարց`, onclick: () => start(`demo${i + 1}`) }, String(i + 1)))))) : null);
   const progress = data.progress || {};
-  const list = el("ol", {}, ...data.tests.map((number) => {
-    const status = progress[number];
-    return el("li", {}, el("button", {
-      class: status || "",
-      "aria-label": `Թեստ ${number}${status ? `, ${STATUS[status]}` : ""}`,
-      onclick: () => start(number),
-    }, String(number)));
+  const { tests } = data;
+  // Следующий: ещё не начатый, потом не сданный.
+  const active = data.active && tests.includes(data.active.test) ? data.active : null;
+  const following = active?.test ?? tests.find((n) => !progress[n]) ?? tests.find((n) => progress[n] !== "passed");
+  const passed = tests.filter((n) => progress[n] === "passed").length;
+  const stops = alongRoad(tests, data.demo);
+  const height = roadHeight(stops.length);
+  const list = el("ol", {}, ...stops.map((stop, i) => {
+    const status = stop.test ? progress[stop.test] : null;
+    const [x, y] = roadPoint(i);
+    const item = el("li", {}, stop.test
+      ? el("button", {
+        class: [status, stop.test === following ? "next-up" : ""].filter(Boolean).join(" "),
+        "aria-label": `Թեստ ${stop.test}${status ? `, ${STATUS[status]}` : ""}`,
+        onclick: () => (stop.test === active?.test ? proceed() : start(stop.test)),
+      }, String(stop.test))
+      : el("button", {
+        class: "crossroad",
+        "aria-label": `Խաչմերուկներ 3D ${stop.demo}, ${stop.count} հարց`,
+        onclick: () => start(`demo${stop.demo}`),
+      }, el("span", {}, String(stop.demo))));
+    item.style.left = `${(x / ROAD.width) * 100}%`;
+    item.style.top = `${(y / height) * 100}%`;
+    return item;
   }));
-  const legend = data.tests.some((number) => progress[number])
-    ? el("p", { class: "legend", "aria-hidden": "true" }, ...Object.entries(STATUS).map(([status, text]) => el("span", { class: status }, text))) : null;
-  show(board, el("section", { class: "tests" }, el("h2", {}, "Ընտրեք թեստը"), ...(legend ? [legend] : []), list),
-    el("div", { class: "error-slot" }, message ? el("p", { class: "error", role: "alert" }, message) : null));
+  const road = el("section", { class: "road", "aria-label": "Թեստեր" }, list);
+  road.style.aspectRatio = `${ROAD.width} / ${height}`;
+  const picture = el("div", { class: "asphalt", "aria-hidden": "true" });
+  picture.innerHTML = roadPicture(stops.length);
+  road.prepend(picture);
+
+  show(
+    el("header", { class: "progress" },
+      el("div", {},
+        el("h1", {}, `Հանձնված է ${passed} / ${tests.length}`),
+        el("p", {}, active ? `Թեստ ${active.test}, հարց ${active.answered + 1}/20` : "20 հարց, 30 րոպե, 1 սխալ")),
+      active ? el("button", { class: "primary", onclick: proceed }, "Շարունակել")
+        : following ? el("button", { class: "primary", onclick: () => start(following) }, `Թեստ ${following}`) : null),
+    el("div", { class: "error-slot" }, message ? el("p", { class: "error", role: "alert" }, message) : null),
+    el("p", { class: "legend", "aria-hidden": "true" },
+      el("span", { class: "passed" }, STATUS.passed), el("span", { class: "attempted" }, STATUS.attempted),
+      data.demo.length ? el("span", { class: "crossroad" }, "Խաչմերուկներ 3D") : null),
+    road);
+  app.className = "home";
+  // Кто уже далеко, сразу видит свой следующий тест, а не начало дороги.
+  scrollTo(0, 0);
+  const here = road.querySelector(".next-up");
+  if (here && here.getBoundingClientRect().bottom > innerHeight) here.scrollIntoView({ block: "center" });
+}
+
+// Дорога змейкой по четыре остановки в ряд. Наборы с перекрёстками стоят через равное число тестов.
+const ROAD = { width: 375, side: 54, step: 89, row: 78, top: 36, bottom: 60, perRow: 4 };
+
+function alongRoad(tests, demo) {
+  const every = Math.max(1, Math.ceil(tests.length / (demo.length || 1)));
+  const stops = [];
+  let set = 0;
+  const crossroad = () => stops.push({ demo: set + 1, count: demo[set++] });
+  tests.forEach((test, i) => {
+    stops.push({ test });
+    if ((i + 1) % every === 0 && set < demo.length) crossroad();
+  });
+  while (set < demo.length) crossroad();
+  return stops;
+}
+
+function roadPoint(i) {
+  const row = Math.floor(i / ROAD.perRow);
+  const place = i % ROAD.perRow;
+  const column = row % 2 ? ROAD.perRow - 1 - place : place;
+  return [ROAD.side + column * ROAD.step, ROAD.top + row * ROAD.row];
+}
+
+const roadHeight = (count) => ROAD.top + (Math.ceil(count / ROAD.perRow) - 1) * ROAD.row + ROAD.bottom;
+
+function roadPicture(count) {
+  const rows = Math.ceil(count / ROAD.perRow);
+  const [near, far] = [ROAD.side + 18, ROAD.side + (ROAD.perRow - 1) * ROAD.step - 18];
+  let path = `M-10 ${ROAD.top}`;
+  for (let row = 0; row < rows; row += 1) {
+    const right = row % 2 === 0;
+    if (row === rows - 1) path += right ? ` H${ROAD.width + 10}` : " H-10";
+    else path += ` H${right ? far : near} a${ROAD.row / 2} ${ROAD.row / 2} 0 0 ${right ? 1 : 0} 0 ${ROAD.row}`;
+  }
+  const line = (color, width, extra = "") => `<path d="${path}" fill="none" stroke="${color}" stroke-width="${width}" ${extra}/>`;
+  let trees = "";
+  for (let row = 0; row < rows - 1; row += 1) {
+    if (row % 3 === 1) continue;
+    const x = 110 + ((row * 67) % 150);
+    const y = ROAD.top + (row + 0.5) * ROAD.row;
+    trees += `<g transform="translate(${x} ${y})"><ellipse cx="3" cy="9" rx="11" ry="3" fill="#7fa866"/>`
+      + '<path d="M0-13 9 8-9 8z" fill="#2f7d3b"/><path d="M0-13 9 8 1 9z" fill="#256630"/></g>';
+  }
+  return `<svg viewBox="0 0 ${ROAD.width} ${roadHeight(count)}">${line("#d3d8da", 54)}${line("#5d646c", 46)}`
+    + `${line("#fff", 2, 'stroke-dasharray="10 9"')}${trees}</svg>`;
 }
 
 function load(state) {
@@ -141,6 +221,15 @@ function load(state) {
 const start = (test) => guarded(async () => {
   load(await api("start", { test }));
   view = 0;
+  renderQuestion();
+  scrollTo(0, 0);
+});
+
+// Тест, начатый в чате или в другом окне.
+const proceed = () => guarded(async () => {
+  load(await api("resume"));
+  if (exam.result) return renderResult();
+  view = exam.answered.length;
   renderQuestion();
   scrollTo(0, 0);
 });
@@ -175,7 +264,11 @@ const finish = () => guarded(async () => {
 async function quit() {
   // Экзамен уже не сдан: выход показывает итог и ошибки, а не выбрасывает ответы.
   if (exam.failed) return finish();
-  if (exam.answered.length && !await ask("Դուրս գա՞լ քննությունից։ Պատասխանները չեն պահպանվի։")) return;
+  const left = Math.ceil(clock().left / 60);
+  const question = exam.common
+    ? `Դուրս գա՞լ քննությունից։ Կարող եք շարունակել այստեղ կամ բոտում՝ ${left} րոպեի ընթացքում։`
+    : "Դուրս գա՞լ քննությունից։ Պատասխանները չեն պահպանվի։";
+  if (exam.answered.length && !await ask(question)) return;
   remember(null);
   home();
 }

@@ -1,6 +1,7 @@
 """Логика веб-экзамена без привязки к серверу. Правила те же, что в боте."""
 
 import json
+import random
 import secrets
 import threading
 import time
@@ -24,7 +25,9 @@ class ExamError(Exception):
 
 
 class ExamStore:
-    def __init__(self, questions: list[dict], scenes: dict[str, dict], clock=time.time, on_finish=None):
+    def __init__(self, questions: list[dict], scenes: dict[str, dict], clock=time.time, on_finish=None, shared=None):
+        """shared хранит начатые тесты вместе с ботом: load, begin, add, close, shuffle. Без него всё в памяти."""
+        self._shared = shared
         self._clock = clock
         self._on_finish = on_finish
         self._lock = threading.Lock()
@@ -58,20 +61,62 @@ class ExamStore:
             questions = demo[test]
         elif type(test) is int and len(self._tests.get(test, [])) >= QUESTIONS_PER_TEST:
             questions = self._tests[test][:QUESTIONS_PER_TEST]
+            if self._shared and self._shared.shuffle(user):
+                questions = random.sample(questions, len(questions))
         else:
             raise ExamError("unknown_test")
 
         now = self._clock()
+        common = bool(self._shared) and type(test) is int
+        if common:
+            common = self._shared.begin(user, test, [q["id"] for q in questions], now)
+        return self.state(self._open(test, user, questions, [], now, common), user)
+
+    def _open(self, test, user, questions: list[dict], answers: list[int], started: float, common: bool) -> str:
         sid = secrets.token_urlsafe(24)
         with self._lock:
-            self._drop_old(now)
+            self._drop_old(self._clock())
             self._sessions[sid] = {
-                "test": test, "user": user, "questions": questions,
-                "answers": [], "started": now, "ended": None, "stopped": False, "saved": False,
+                "test": test, "user": user, "questions": questions, "common": common,
+                "answers": answers, "started": started, "ended": None, "stopped": False, "saved": False,
             }
-        return self.state(sid, user)
+        return sid
+
+    def active(self, user) -> dict | None:
+        """Тест, который ученик начал в чате или на сайте и ещё не закончил."""
+        row = self._shared.load(user) if self._shared else None
+        if not row or self._clock() - row["started"] >= EXAM_SECONDS or len(row["answers"]) >= len(row["question_ids"]):
+            return None
+        return row if all(str(number) in self._by_id for number in row["question_ids"]) else None
+
+    def resume(self, user=None) -> dict:
+        row = self.active(user)
+        if not row:
+            raise ExamError("unknown_session")
+        questions = [self._by_id[str(number)] for number in row["question_ids"]]
+        return self.state(self._open(row["test"], user, questions, list(row["answers"]), row["started"], True), user)
+
+    def _pull(self, sid, user) -> None:
+        """Подтягивает ответы, которые ученик дал в чате."""
+        with self._lock:
+            session = self._get(sid, user)
+            if not session["common"] or session["saved"]:
+                return
+            started = session["started"]
+        row = self._shared.load(user)
+        if row is False:  # база не отвечает, продолжаем по своей памяти
+            return
+        with self._lock:
+            if session["saved"]:
+                return
+            if not row or row["started"] != started:
+                self._sessions.pop(sid, None)
+                raise ExamError("unknown_session")
+            if len(row["answers"]) > len(session["answers"]):
+                session["answers"] = list(row["answers"])
 
     def state(self, sid, user=None) -> dict:
+        self._pull(sid, user)
         with self._lock:
             session = self._get(sid, user)
             reply = {
@@ -89,20 +134,32 @@ class ExamStore:
                 "answered": [self._reveal(session, i) for i in range(len(session["answers"]))],
                 "remaining": self._remaining(session),
                 "failed": self._failed(session),
+                "common": session["common"],
                 "result": self._result(session),
             }
         self._save(session, reply["result"])
         return reply
 
     def answer(self, sid, index, choice, user=None) -> dict:
+        self._pull(sid, user)
         with self._lock:
             session = self._get(sid, user)
+            self._check(session, index, choice)
+            common = session["common"] and not self._result(session)
+        # База решает, чей ответ первый, если тест открыт сразу в чате и на сайте.
+        added = self._shared.add(user, session["started"], index, choice) if common else True
+        if added is None:  # база не отвечает: дальше тест идёт только в этом окне
+            session["common"] = False
+        elif not added:
+            raise ExamError("wrong_question")
+        with self._lock:
             reply = self._take(session, index, choice)
         self._save(session, reply["result"])
         return reply
 
     def finish(self, sid, user=None) -> dict:
         """Ученик сам закончил тест раньше последнего вопроса."""
+        self._pull(sid, user)
         with self._lock:
             session = self._get(sid, user)
             if not self._result(session):
@@ -123,13 +180,18 @@ class ExamStore:
             "setup": setup, "scene": self._scenes[str(number)],
         }
 
-    def _take(self, session: dict, index, choice) -> dict:
+    def _check(self, session: dict, index, choice) -> None:
         if self._result(session):
-            return {"answer": None, "failed": self._failed(session), "result": self._result(session)}
+            return
         if type(index) is not int or index != len(session["answers"]):
             raise ExamError("wrong_question")
         if type(choice) is not int or not 0 <= choice < len(session["questions"][index]["answers"]):
             raise ExamError("wrong_choice")
+
+    def _take(self, session: dict, index, choice) -> dict:
+        if self._result(session):
+            return {"answer": None, "failed": self._failed(session), "result": self._result(session)}
+        self._check(session, index, choice)
         session["answers"].append(choice)
         if self._reason(session):
             session["ended"] = self._clock()
@@ -141,12 +203,16 @@ class ExamStore:
 
     def _save(self, session: dict, result: dict | None) -> None:
         """Один раз отдаёт итог настоящего теста наружу. База может отвечать долго, поэтому вне замка."""
-        if not self._on_finish or not result or type(session["test"]) is not int:
+        if not result or type(session["test"]) is not int:
             return
         with self._lock:
             if session["saved"]:
                 return
             session["saved"] = True
+        if session["common"] and not self._shared.close(session["user"], session["started"]):
+            return  # тест уже закрыт и записан в чате
+        if not self._on_finish:
+            return
         self._on_finish(session["user"], session["test"], result)
 
     def _get(self, sid, user=None) -> dict:

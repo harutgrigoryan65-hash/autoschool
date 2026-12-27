@@ -47,6 +47,35 @@ class FakeDb:
         self._check()
         self.saved.append(row)
 
+    # Общая таблица начатых тестов, с теми же условиями, что в utils/db.py
+    active = None
+
+    def should_shuffle_for_user(self, user):
+        self._check()
+        return False
+
+    def start_active_exam(self, user, test, question_ids, started):
+        self._check()
+        self.active = {**(self.active or {}), user: {"test": test, "question_ids": question_ids, "answers": [], "started": started}}
+
+    def get_active_exam(self, user):
+        self._check()
+        row = (self.active or {}).get(user)
+        return {**row, "answers": list(row["answers"])} if row else None
+
+    def add_active_exam_answer(self, user, started, index, choice):
+        self._check()
+        row = (self.active or {}).get(user)
+        if not row or row["started"] != started or len(row["answers"]) != index:
+            return False
+        row["answers"].append(choice)
+        return True
+
+    def close_active_exam(self, user, started):
+        self._check()
+        row = (self.active or {}).get(user)
+        return bool(row and row["started"] == started and self.active.pop(user))
+
 
 def make_questions(test: int, count: int, first_id: int) -> list[dict]:
     return [
@@ -291,6 +320,83 @@ class TelegramTests(unittest.TestCase):
         self.assertIn(" 304 ", again)
         self.assertEqual(again.split("\r\n\r\n", 1)[1], "")
         self.assertIn(" 200 ", request("GET /health HTTP/1.0\r\n\r\n"))
+
+
+class CommonExamTests(unittest.TestCase):
+    """Тест начат в одном месте и продолжен в другом. Чат здесь это прямые вызовы базы."""
+
+    def setUp(self):
+        self.now = 1000.0
+        self.db = FakeDb()
+        account = BotAccount(TOKEN, "bot", self.db)
+        self.store = ExamStore(make_questions(1, 20, 1), SCENES, clock=lambda: self.now, on_finish=account.save, shared=account)
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+
+    def test_started_in_chat_continues_on_site(self):
+        self.db.start_active_exam(7, 1, list(range(20, 0, -1)), 990.0)
+        self.db.add_active_exam_answer(7, 990.0, 0, 0)
+        self.assertEqual(handle_api(self.store, "/api/tests", {}, 7)[1]["active"], {"test": 1, "answered": 1})
+        self.assertIsNone(handle_api(self.store, "/api/tests", {}, 8)[1]["active"])
+        state = self.store.resume(7)
+        self.assertEqual((len(state["answered"]), state["questions"][0]["text"], state["remaining"]), (1, "q19", 1790))
+        for i in range(1, 20):
+            reply = self.store.answer(state["sid"], i, 1, 7)
+        self.assertTrue(reply["result"]["passed"])
+        self.assertEqual(self.db.saved, [(7, 1, 19, 20, True)])
+        self.assertIsNone(self.db.get_active_exam(7))
+
+    def test_answer_given_in_chat_reaches_open_site(self):
+        sid = self.store.start(1, 7)["sid"]
+        self.store.answer(sid, 0, 1, 7)
+        self.assertTrue(self.db.add_active_exam_answer(7, 1000.0, 1, 0))
+        with self.assertRaisesRegex(ExamError, "wrong_question"):
+            self.store.answer(sid, 1, 1, 7)
+        self.assertEqual([a["choice"] for a in self.store.state(sid, 7)["answered"]], [1, 0])
+        self.assertIsNotNone(self.store.answer(sid, 2, 1, 7)["answer"])
+        self.assertEqual(self.db.get_active_exam(7)["answers"], [1, 0, 1])
+
+    def test_finished_in_chat_is_not_saved_twice(self):
+        sid = self.store.start(1, 7)["sid"]
+        self.assertTrue(self.db.close_active_exam(7, 1000.0))
+        with self.assertRaisesRegex(ExamError, "unknown_session"):
+            self.store.answer(sid, 0, 1, 7)
+        self.assertEqual(self.db.saved, [])
+
+    def test_new_exam_in_chat_replaces_the_one_on_site(self):
+        sid = self.store.start(1, 7)["sid"]
+        self.db.start_active_exam(7, 1, list(range(1, 21)), 1005.0)
+        with self.assertRaisesRegex(ExamError, "unknown_session"):
+            self.store.state(sid, 7)
+
+    def test_expired_exam_is_not_offered(self):
+        self.store.start(1, 7)
+        self.now += EXAM_SECONDS
+        self.assertIsNone(self.store.active(7))
+        with self.assertRaises(ExamError):
+            self.store.resume(7)
+
+    def test_site_works_without_database(self):
+        sid = self.store.start(1, 7)["sid"]
+        self.store.answer(sid, 0, 1, 7)
+        self.db.broken = True
+        self.store.answer(sid, 1, 1, 7)
+        self.db.broken = False
+        for i in range(2, 20):
+            reply = self.store.answer(sid, i, 1, 7)
+        self.assertTrue(reply["result"]["passed"])
+        self.assertEqual(len(self.db.saved), 1)
+        self.db.broken = True
+        sid = self.store.start(1, 7)["sid"]
+        for i in range(20):
+            reply = self.store.answer(sid, i, 1, 7)
+        self.assertTrue(reply["result"]["passed"])
+
+    def test_crossroads_stay_on_the_site(self):
+        store = ExamStore(make_questions(1, 20, 1), {str(i): {"steps": [i]} for i in range(1, 21)}, shared=BotAccount(TOKEN, "b", self.db))
+        sid = store.start("demo1", 7)["sid"]
+        store.answer(sid, 0, 1, 7)
+        self.assertIsNone(self.db.get_active_exam(7))
 
 
 if __name__ == "__main__":

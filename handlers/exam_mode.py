@@ -2,7 +2,8 @@ import asyncio
 import io
 import random
 import requests
-from datetime import datetime, timedelta
+import time
+from datetime import datetime, timedelta, timezone
 from contextlib import suppress
 
 from aiogram import F, Router
@@ -15,7 +16,10 @@ from config import SUPER_ADMIN_IDS
 from keyboards.main_menu import get_main_menu_keyboard, scene_row
 from utils.clips import has_clip, play_scene, send_scene
 from utils.db import (
+    add_active_exam_answer,
+    close_active_exam,
     consume_user_ai_quota,
+    get_active_exam,
     get_cached_ai_advice,
     fetch_questions_by_test_number,
     fetch_test_numbers,
@@ -31,6 +35,7 @@ from utils.db import (
     record_exam_attempt,
     save_ai_advice,
     should_shuffle_for_user,
+    start_active_exam,
     record_ai_generation,
     mark_ai_as_downloaded,
     get_ai_generation_history,
@@ -516,6 +521,49 @@ def _get_finish_reason(session: dict) -> str | None:
     return None
 
 
+def _build_exam_session(user_id: int, test_number: int, questions: list[dict], answers: list[int], started: float) -> dict:
+    correct = sum(choice == q["correct"] for choice, q in zip(answers, questions))
+    return {
+        "test_number": test_number,
+        "questions": questions,
+        "current_question": len(answers),
+        "correct_answers": correct,
+        "wrong_answers": len(answers) - correct,
+        "started": started,
+        "start_time": datetime.fromtimestamp(started, timezone.utc).replace(tzinfo=None),
+        "answers": dict(enumerate(answers)),
+        "auto_next": get_user_exam_auto_next(user_id),
+        "awaiting_manual_next": bool(answers),
+    }
+
+
+def _sync_exam_session(user_id: int) -> tuple[dict | None, bool]:
+    """Начатый тест общий с сайтом и лежит в базе. Второе значение: тест успел измениться на сайте."""
+    session = EXAM_SESSIONS.get(user_id)
+    row = get_active_exam(user_id)
+    if not row:
+        EXAM_SESSIONS.pop(user_id, None)
+        return None, session is not None
+    if session and session["started"] == row["started"] and len(session["answers"]) == len(row["answers"]):
+        return session, False
+
+    by_id = {int(q["id"]): q for q in fetch_questions_by_test_number(row["test"])}
+    if any(number not in by_id for number in row["question_ids"]):
+        EXAM_SESSIONS.pop(user_id, None)
+        return None, True
+    questions = [by_id[number] for number in row["question_ids"]]
+    EXAM_SESSIONS[user_id] = _build_exam_session(user_id, row["test"], questions, row["answers"], row["started"])
+    return EXAM_SESSIONS[user_id], True
+
+
+def _resume_exam_rows(user_id: int) -> list[list[InlineKeyboardButton]]:
+    row = get_active_exam(user_id)
+    if not row or time.time() - row["started"] >= 30 * 60:
+        return []
+    text = f"▶️ Շարունակել TEST{row['test']} ({len(row['answers'])}/{len(row['question_ids'])})"
+    return [[InlineKeyboardButton(text=text, callback_data="exam_resume")]]
+
+
 async def _send_exam_question(callback: CallbackQuery, session: dict) -> None:
     idx = session["current_question"]
     total = len(session["questions"])
@@ -550,17 +598,10 @@ async def _start_exam(callback: CallbackQuery, state: FSMContext, test_number: i
     if should_shuffle_for_user(callback.from_user.id):
         random.shuffle(questions)
 
-    EXAM_SESSIONS[callback.from_user.id] = {
-        "test_number": test_number,
-        "questions": questions,
-        "current_question": 0,
-        "correct_answers": 0,
-        "wrong_answers": 0,
-        "start_time": datetime.utcnow(),
-        "answers": {},
-        "auto_next": get_user_exam_auto_next(callback.from_user.id),
-        "awaiting_manual_next": False,
-    }
+    user_id = callback.from_user.id
+    started = time.time()
+    start_active_exam(user_id, test_number, [int(q["id"]) for q in questions], started)
+    EXAM_SESSIONS[user_id] = _build_exam_session(user_id, test_number, questions, [], started)
 
     await state.set_state(ExamFlow.in_progress)
     await state.update_data(test_number=test_number)
@@ -586,13 +627,15 @@ async def _finish_exam(callback: CallbackQuery, user_id: int, state: FSMContext,
     wrong = session["wrong_answers"]
     passed = correct >= 18 and wrong < 2 and answered == total
 
-    record_exam_attempt(
-        user_id=user_id,
-        test_number=session["test_number"],
-        score=correct,
-        total=total,
-        passed=passed,
-    )
+    # Если тест уже закончен на сайте, результат записан там.
+    if close_active_exam(user_id, session["started"]):
+        record_exam_attempt(
+            user_id=user_id,
+            test_number=session["test_number"],
+            score=correct,
+            total=total,
+            passed=passed,
+        )
 
     wrong_items: list[dict] = []
     for q_index, selected in session["answers"].items():
@@ -717,6 +760,7 @@ async def open_exam_tests(callback: CallbackQuery) -> None:
         page=current_page,
         total_pages=total_pages,
     )
+    keyboard.inline_keyboard[:0] = _resume_exam_rows(user_id)
 
     if callback.message:
         try:
@@ -795,6 +839,20 @@ async def exam_start_placeholder(callback: CallbackQuery, state: FSMContext) -> 
     await callback.answer()
     test_number = int(callback.data.split(":")[1])
     await _start_exam(callback, state, test_number)
+
+
+@router.callback_query(F.data == "exam_resume")
+async def exam_resume(callback: CallbackQuery, state: FSMContext) -> None:
+    user_id = callback.from_user.id
+    session, _ = _sync_exam_session(user_id)
+    if not session or _is_exam_finished(session):
+        await callback.answer("Այս թեստն արդեն ավարտված է", show_alert=True)
+        return
+    await callback.answer()
+    await state.set_state(ExamFlow.in_progress)
+    await state.update_data(test_number=session["test_number"])
+    session["awaiting_manual_next"] = False
+    await _send_exam_question(callback, session)
 
 
 @router.callback_query(F.data.startswith("exam_retry:"))
@@ -880,9 +938,9 @@ async def handle_exam_answer(callback: CallbackQuery, state: FSMContext) -> None
     await callback.answer()
 
     user_id = callback.from_user.id
-    session = EXAM_SESSIONS.get(user_id)
+    session, moved = _sync_exam_session(user_id)
     if not session:
-        await callback.message.answer("Քննությունը չի սկսվել։")
+        await callback.message.answer("Այս թեստն արդեն ավարտված է կամ չի սկսվել։")
         await state.clear()
         return
 
@@ -895,7 +953,8 @@ async def handle_exam_answer(callback: CallbackQuery, state: FSMContext) -> None
     selected = int(selected_str)
 
     if question_index != session["current_question"]:
-        await callback.answer("Սա ընթացիկ հարցը չէ", show_alert=True)
+        if moved:  # на сайте ушли дальше этого вопроса
+            await _send_exam_question(callback, session)
         return
 
     if question_index in session["answers"]:
@@ -903,6 +962,11 @@ async def handle_exam_answer(callback: CallbackQuery, state: FSMContext) -> None
         return
 
     q = session["questions"][question_index]
+    if not add_active_exam_answer(user_id, session["started"], question_index, selected):
+        session, _ = _sync_exam_session(user_id)
+        if session and not _is_exam_finished(session):
+            await _send_exam_question(callback, session)
+        return
     session["answers"][question_index] = selected
     is_wrong_answer = selected != q["correct"]
 
@@ -981,12 +1045,16 @@ async def handle_exam_answer(callback: CallbackQuery, state: FSMContext) -> None
 
 
 @router.callback_query(StateFilter(ExamFlow.in_progress), F.data == "exam_next")
-async def exam_next_manual(callback: CallbackQuery) -> None:
+async def exam_next_manual(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     user_id = callback.from_user.id
-    session = EXAM_SESSIONS.get(user_id)
+    session, _ = _sync_exam_session(user_id)
     if not session:
-        await callback.message.answer("Քննությունը չի սկսվել։")
+        await callback.message.answer("Այս թեստն արդեն ավարտված է կամ չի սկսվել։")
+        return
+
+    if _is_exam_finished(session):
+        await _finish_exam(callback, user_id, state, _get_finish_reason(session))
         return
 
     if not session.get("awaiting_manual_next"):
@@ -1255,9 +1323,9 @@ async def exam_wrong_ai_advice(callback: CallbackQuery) -> None:
 async def finish_exam_now(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer("Քննությունն ավարտվեց")
     user_id = callback.from_user.id
-    session = EXAM_SESSIONS.get(user_id)
+    session, _ = _sync_exam_session(user_id)
     if not session:
-        await callback.message.answer("Քննությունը չի սկսվել։")
+        await callback.message.answer("Այս թեստն արդեն ավարտված է կամ չի սկսվել։")
         await state.clear()
         return
 

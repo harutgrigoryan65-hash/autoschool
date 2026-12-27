@@ -1237,6 +1237,72 @@ def record_exam_attempt(user_id: int, test_number: int, score: int, total: int, 
         conn.commit()
 
 
+def _ensure_active_exams_table() -> None:
+    _ensure_schema_once(
+        "active_exams",
+        [
+            """
+            CREATE TABLE IF NOT EXISTS active_exams (
+                user_id BIGINT PRIMARY KEY,
+                test_number INTEGER NOT NULL,
+                question_ids JSONB NOT NULL,
+                answers JSONB NOT NULL DEFAULT '[]'::jsonb,
+                started DOUBLE PRECISION NOT NULL
+            )
+            """
+        ],
+    )
+
+
+def start_active_exam(user_id: int, test_number: int, question_ids: list[int], started: float) -> None:
+    """Начатый тест один на пользователя и общий для чата и сайта. Новый заменяет прежний."""
+    _ensure_active_exams_table()
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO active_exams (user_id, test_number, question_ids, started)
+            VALUES (%s, %s, %s::jsonb, %s)
+            ON CONFLICT (user_id) DO UPDATE SET
+                test_number = EXCLUDED.test_number, question_ids = EXCLUDED.question_ids,
+                answers = '[]'::jsonb, started = EXCLUDED.started
+            """,
+            (user_id, test_number, json.dumps(question_ids), started),
+        )
+
+
+def get_active_exam(user_id: int) -> dict[str, Any] | None:
+    _ensure_active_exams_table()
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT test_number, question_ids, answers, started FROM active_exams WHERE user_id = %s", (user_id,)
+        ).fetchone()
+    return dict(zip(("test", "question_ids", "answers", "started"), row)) if row else None
+
+
+def add_active_exam_answer(user_id: int, started: float, index: int, choice: int) -> bool:
+    """False: на этот вопрос уже ответили в другом окне или идёт уже другой тест."""
+    _ensure_active_exams_table()
+    with get_connection() as conn:
+        changed = conn.execute(
+            """
+            UPDATE active_exams SET answers = answers || to_jsonb(%s::int)
+            WHERE user_id = %s AND started = %s AND jsonb_array_length(answers) = %s
+            """,
+            (choice, user_id, started, index),
+        ).rowcount
+    return changed == 1
+
+
+def close_active_exam(user_id: int, started: float) -> bool:
+    """True получает только тот, кто закрыл тест первым: он и записывает результат."""
+    _ensure_active_exams_table()
+    with get_connection() as conn:
+        closed = conn.execute(
+            "DELETE FROM active_exams WHERE user_id = %s AND started = %s", (user_id, started)
+        ).rowcount
+    return closed == 1
+
+
 def get_user_test_stats(user_id: int, test_number: int) -> dict[str, Any]:
     _ensure_exam_attempts_table()
 

@@ -91,6 +91,31 @@ class BotAccount:
             "progress": {str(n): item["status"] for n, item in progress.items()},
         }
 
+    # Начатый тест лежит в базе, поэтому его видно и в чате, и на сайте.
+    def shuffle(self, user: int) -> bool:
+        return bool(self._ask(False, "should_shuffle_for_user", user))
+
+    def load(self, user: int) -> dict | None | bool:
+        """None: начатого теста нет, False: база не отвечает."""
+        return self._ask(False, "get_active_exam", user)
+
+    def begin(self, user: int, test: int, question_ids: list[int], started: float) -> bool:
+        return self._ask(False, "start_active_exam", user, test, question_ids, started) is not False
+
+    def add(self, user: int, started: float, index: int, choice: int) -> bool | None:
+        return self._ask(None, "add_active_exam_answer", user, started, index, choice)
+
+    def close(self, user: int, started: float) -> bool:
+        return self._ask(True, "close_active_exam", user, started)
+
+    def _ask(self, fallback, name: str, *args):
+        """Если база не отвечает, тест на сайте всё равно идёт до конца."""
+        try:
+            return getattr(self._db, name)(*args)
+        except Exception:
+            log.exception("База не ответила: %s", name)
+            return fallback
+
     def closed(self, test) -> bool:
         if type(test) is not int:
             return False
@@ -111,7 +136,11 @@ def handle_api(store: ExamStore, path: str, body: dict, user: int | None = None,
                account: BotAccount | None = None) -> tuple[int, dict]:
     try:
         if path == "/api/tests":
-            return 200, account.tests(user, store.tests()) if account else store.tests()
+            listing = account.tests(user, store.tests()) if account else store.tests()
+            row = store.active(user)
+            return 200, {**listing, "active": {"test": row["test"], "answered": len(row["answers"])} if row else None}
+        if path == "/api/resume":
+            return 200, store.resume(user)
         if path == "/api/start":
             if account and account.closed(body.get("test")):
                 raise ExamError("unknown_test")
@@ -198,7 +227,7 @@ def serve_bot_users(questions: list[dict], scenes: dict) -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(name)s | %(message)s")
     account = BotAccount(config.BOT_TOKEN, config.BOT_USERNAME, db)
-    store = ExamStore(questions, scenes, on_finish=account.save)
+    store = ExamStore(questions, scenes, on_finish=account.save, shared=account)
     port = int(os.environ.get("WEB_PORT", "8099"))
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(store, account=account))
     log.info("Экзамен запущен на 127.0.0.1:%s, вопросов %s, сцен %s", port, len(questions), len(scenes))
