@@ -105,12 +105,45 @@ class ExamTests(unittest.TestCase):
         self.assertNotEqual(setup["ways"], ways)
         self.assertEqual(store.tests()["demo"], [])
 
-    def test_second_mistake_ends_exam(self):
+    def test_exam_goes_on_after_second_mistake(self):
         sid = self.store.start(1)["sid"]
-        self.store.answer(sid, 0, 0)
-        result = self.store.answer(sid, 1, 0)["result"]
-        self.assertEqual((result["reason"], result["passed"], result["wrong"]), ("mistakes", False, 2))
-        self.assertIsNone(self.store.answer(sid, 2, 1)["answer"])
+        self.assertFalse(self.store.answer(sid, 0, 0)["failed"])
+        reply = self.store.answer(sid, 1, 0)
+        self.assertTrue(reply["failed"])
+        self.assertIsNone(reply["result"])
+        self.assertTrue(self.store.state(sid)["failed"])
+        for i in range(2, 20):
+            reply = self.store.answer(sid, i, 1)
+        self.assertEqual(reply["result"], {"reason": "complete", "passed": False, "correct": 18, "wrong": 2, "total": 20})
+
+    def test_finish_early_saves_failed_attempt_once(self):
+        saved = []
+        store = ExamStore(make_questions(1, 20, 1), {}, on_finish=lambda *row: saved.append(row))
+        sid = store.start(1, 7)["sid"]
+        store.answer(sid, 0, 0, 7)
+        store.answer(sid, 1, 0, 7)
+        self.assertEqual(saved, [])
+        with self.assertRaises(ExamError):
+            store.finish(sid, 8)
+        for _ in range(2):
+            result = store.finish(sid, 7)["result"]
+        self.assertEqual((result["reason"], result["passed"], result["wrong"]), ("stopped", False, 2))
+        self.assertEqual(saved, [(7, 1, result)])
+        self.assertIsNone(store.answer(sid, 2, 1, 7)["answer"])
+
+    def test_early_finish_without_mistakes_is_not_a_pass(self):
+        sid = self.store.start(1)["sid"]
+        for i in range(19):
+            self.store.answer(sid, i, 1)
+        self.assertFalse(self.store.finish(sid)["result"]["passed"])
+
+    def test_single_scene_for_chat_button(self):
+        reply = self.store.scene(1)
+        self.assertEqual(set(reply), {"text", "image", "setup", "scene"})
+        self.assertEqual(reply["scene"], SCENES["1"])
+        for bad in (2, 5, 9999, "1", True, None, [], {}):
+            with self.assertRaises(ExamError):
+                self.store.scene(bad)
 
     def test_pass_with_one_mistake(self):
         sid = self.store.start(1)["sid"]

@@ -118,6 +118,10 @@ def handle_api(store: ExamStore, path: str, body: dict, user: int | None = None,
             return 200, store.start(body.get("test"), user)
         if path == "/api/state":
             return 200, store.state(body.get("sid"), user)
+        if path == "/api/finish":
+            return 200, store.finish(body.get("sid"), user)
+        if path == "/api/scene":
+            return 200, store.scene(body.get("id"))
         if path == "/api/answer":
             return 200, store.answer(body.get("sid"), body.get("index"), body.get("choice"), user)
     except ExamError as error:

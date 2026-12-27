@@ -11,6 +11,14 @@ def _web_exam_rows(lang: str, private: bool) -> list[list[InlineKeyboardButton]]
     return [[InlineKeyboardButton(text=tr("menu_web_exam", lang), web_app=WebAppInfo(url=WEB_APP_URL))]]
 
 
+def scene_row(question_id: int, private: bool) -> list[list[InlineKeyboardButton]]:
+    """Кнопка, которая открывает сцену вопроса в веб-версии, где её можно крутить."""
+    if not private or not WEB_APP_URL.startswith("https://"):
+        return []
+    url = f"{WEB_APP_URL.rstrip('/')}/?scene={question_id}"
+    return [[InlineKeyboardButton(text="🔄 Պտտել 3D տեսքով", web_app=WebAppInfo(url=url))]]
+
+
 def get_start_menu_keyboard(lang: str = "hy", private: bool = True) -> InlineKeyboardMarkup:
     """Главное меню после /start - 2 кнопки"""
     return InlineKeyboardMarkup(

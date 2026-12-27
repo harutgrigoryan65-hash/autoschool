@@ -34,3 +34,5 @@ if not all([DB_NAME, DB_USER, DB_PASSWORD]):
 # Веб-версия экзамена (Telegram Mini App). Без адреса https:// кнопки в боте нет.
 WEB_APP_URL = os.getenv("WEB_APP_URL", "").strip()
 BOT_USERNAME = os.getenv("BOT_USERNAME", "armdriveBOT").strip().lstrip("@")
+# Кому бот показывает видео сцен вместо фото: off, admins или all
+SCENE_CLIPS = os.getenv("SCENE_CLIPS", "admins").strip().lower()

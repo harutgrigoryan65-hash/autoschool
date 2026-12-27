@@ -12,7 +12,8 @@ from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton
 
 from bot.states import ExamFlow
 from config import SUPER_ADMIN_IDS
-from keyboards.main_menu import get_main_menu_keyboard
+from keyboards.main_menu import get_main_menu_keyboard, scene_row
+from utils.clips import has_clip, play_scene, send_scene
 from utils.db import (
     consume_user_ai_quota,
     get_cached_ai_advice,
@@ -500,8 +501,6 @@ def _build_exam_question_text(question: dict, index: int, total: int, selected: 
 
 
 def _is_exam_finished(session: dict) -> bool:
-    if session["wrong_answers"] >= 2:
-        return True
     if datetime.utcnow() - session["start_time"] >= timedelta(minutes=30):
         return True
     if session["current_question"] >= len(session["questions"]):
@@ -510,8 +509,6 @@ def _is_exam_finished(session: dict) -> bool:
 
 
 def _get_finish_reason(session: dict) -> str | None:
-    if session["wrong_answers"] >= 2:
-        return "❌ Պատճառ՝ սխալների սահմանը գերազանցվել է (2)"
     if datetime.utcnow() - session["start_time"] >= timedelta(minutes=30):
         return "⏰ Պատճառ՝ ժամանակը ավարտվել է (30 րոպե)"
     if session["current_question"] >= len(session["questions"]):
@@ -535,6 +532,8 @@ async def _send_exam_question(callback: CallbackQuery, session: dict) -> None:
     # Очищаем предыдущее сообщение с вопросом/результатом, чтобы не было "каши" в чате.
     await _safe_delete_callback_message(callback)
 
+    if has_clip(q, user_id) and await send_scene(callback.message, q, text, keyboard):
+        return
     if q.get("image"):
         await answer_with_photo(callback.message, q["image"], text, keyboard)
     else:
@@ -569,7 +568,7 @@ async def _start_exam(callback: CallbackQuery, state: FSMContext, test_number: i
     await callback.message.answer(
         "Քննությունը սկսվեց ⏱\n"
         "⏳ Տևողություն: 30 րոպե\n"
-        "❌ Թույլատրելի սխալներ: 2\n\n"
+        "❌ 2 սխալի դեպքում քննությունը հանձնված չէ, բայց կարող եք շարունակել թեստը\n\n"
         f"(TEST{test_number})"
     )
 
@@ -918,9 +917,14 @@ async def handle_exam_answer(callback: CallbackQuery, state: FSMContext) -> None
         total=len(session["questions"]),
         selected=selected,
     )
+    # На второй ошибке экзамен провален, но тест можно пройти до конца.
+    if is_wrong_answer and session["wrong_answers"] == 2:
+        result_text += "\n\n❌ Սա երկրորդ սխալն է։ Քննությունը հանձնված չէ, բայց կարող եք շարունակել թեստը։"
+    # Видео надо успеть посмотреть, поэтому после него следующий вопрос только по кнопке.
+    with_clip = bool(callback.message.photo) and has_clip(q, user_id)
 
     try:
-        auto_next = bool(session.get("auto_next", True))
+        auto_next = bool(session.get("auto_next", True)) and not with_clip
         # По запросу: после неправильного ответа всегда показываем кнопки
         # "Следующий вопрос" и "Закончить тест".
         effective_auto_next = False if is_wrong_answer else auto_next
@@ -932,7 +936,13 @@ async def handle_exam_answer(callback: CallbackQuery, state: FSMContext) -> None
             and bool(settings.get("api_key"))
         )
         ai_callback_data = f"exam_wrong_ai:{question_index}" if show_ai_after_wrong else None
-        if callback.message.photo:
+        if with_clip:
+            keyboard = _build_exam_result_keyboard(False, show_ai_after_wrong, ai_callback_data)
+            keyboard.inline_keyboard[:0] = scene_row(int(q["id"]), callback.message.chat.type == "private")
+            with_clip = await play_scene(callback.message, q, result_text, keyboard)
+        if with_clip:
+            pass
+        elif callback.message.photo:
             await callback.message.edit_caption(
                 caption=result_text,
                 reply_markup=_build_exam_result_keyboard(
@@ -959,7 +969,7 @@ async def handle_exam_answer(callback: CallbackQuery, state: FSMContext) -> None
         await _finish_exam(callback, user_id, state, _get_finish_reason(session))
         return
 
-    if is_wrong_answer:
+    if is_wrong_answer or with_clip:
         session["awaiting_manual_next"] = True
         return
 

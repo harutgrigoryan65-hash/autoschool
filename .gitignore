@@ -17,6 +17,7 @@ __pycache__/
 AllTests/
 all_questions.json
 web/scenes.json
+clips/
 fetch_and_parse.py
 
 # Личные заметки и разовые скрипты

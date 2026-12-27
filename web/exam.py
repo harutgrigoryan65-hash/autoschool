@@ -6,7 +6,7 @@ import threading
 import time
 
 EXAM_SECONDS = 30 * 60
-MAX_WRONG = 2
+MAX_WRONG = 2  # с этой ошибки экзамен не сдан, но тест можно пройти до конца
 PASS_CORRECT = 18
 QUESTIONS_PER_TEST = 20
 SESSION_TTL = 2 * 60 * 60
@@ -30,6 +30,7 @@ class ExamStore:
         self._lock = threading.Lock()
         self._sessions: dict[str, dict] = {}
         self._scenes = scenes
+        self._by_id = {str(question["id"]): question for question in questions}
         self._tests: dict[int, list[dict]] = {}
         for question in questions:
             self._tests.setdefault(int(question["test"]), []).append(question)
@@ -66,7 +67,7 @@ class ExamStore:
             self._drop_old(now)
             self._sessions[sid] = {
                 "test": test, "user": user, "questions": questions,
-                "answers": [], "started": now, "ended": None, "saved": False,
+                "answers": [], "started": now, "ended": None, "stopped": False, "saved": False,
             }
         return self.state(sid, user)
 
@@ -87,6 +88,7 @@ class ExamStore:
                 ],
                 "answered": [self._reveal(session, i) for i in range(len(session["answers"]))],
                 "remaining": self._remaining(session),
+                "failed": self._failed(session),
                 "result": self._result(session),
             }
         self._save(session, reply["result"])
@@ -99,9 +101,31 @@ class ExamStore:
         self._save(session, reply["result"])
         return reply
 
+    def finish(self, sid, user=None) -> dict:
+        """Ученик сам закончил тест раньше последнего вопроса."""
+        with self._lock:
+            session = self._get(sid, user)
+            if not self._result(session):
+                session["stopped"] = True
+                session["ended"] = self._clock()
+            result = self._result(session)
+        self._save(session, result)
+        return {"result": result}
+
+    def scene(self, number) -> dict:
+        """Одна сцена с разбором: её открывают из чата после ответа на вопрос."""
+        question = self._by_id.get(str(number)) if type(number) is int else None
+        setup = self._setup(question) if question else None
+        if setup is None:
+            raise ExamError("unknown_scene")
+        return {
+            "text": question["question"], "image": question.get("image"),
+            "setup": setup, "scene": self._scenes[str(number)],
+        }
+
     def _take(self, session: dict, index, choice) -> dict:
         if self._result(session):
-            return {"answer": None, "result": self._result(session)}
+            return {"answer": None, "failed": self._failed(session), "result": self._result(session)}
         if type(index) is not int or index != len(session["answers"]):
             raise ExamError("wrong_question")
         if type(choice) is not int or not 0 <= choice < len(session["questions"][index]["answers"]):
@@ -109,7 +133,11 @@ class ExamStore:
         session["answers"].append(choice)
         if self._reason(session):
             session["ended"] = self._clock()
-        return {"answer": self._reveal(session, index), "result": self._result(session)}
+        return {
+            "answer": self._reveal(session, index),
+            "failed": self._failed(session),
+            "result": self._result(session),
+        }
 
     def _save(self, session: dict, result: dict | None) -> None:
         """Один раз отдаёт итог настоящего теста наружу. База может отвечать долго, поэтому вне замка."""
@@ -162,12 +190,15 @@ class ExamStore:
     def _wrong(session: dict) -> int:
         return sum(a != q["correct"] for a, q in zip(session["answers"], session["questions"]))
 
+    def _failed(self, session: dict) -> bool:
+        # В наборах с перекрёстками сдать или не сдать нельзя, там важно досмотреть все сцены.
+        return type(session["test"]) is int and self._wrong(session) >= MAX_WRONG
+
     def _reason(self, session: dict) -> str | None:
-        # В пробном наборе лимита ошибок нет: там важно досмотреть все сцены.
-        if type(session["test"]) is int and self._wrong(session) >= MAX_WRONG:
-            return "mistakes"
         if len(session["answers"]) == len(session["questions"]):
             return "complete"
+        if session["stopped"]:
+            return "stopped"
         if self._remaining(session) == 0:
             return "time"
         return None

@@ -148,6 +148,8 @@ button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulat
 .captions p { grid-area: 1 / 1; visibility: hidden; }
 .captions .now { visibility: visible; }
 .captions strong { display: block; }
+.failed { margin: 4px 0 0; font-weight: 600; line-height: 1.35; }
+.choice { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: end; }
 .next { width: 100%; margin-top: 12px; }
 .controls { display: flex; gap: 6px; margin-top: 8px; }
 .controls button { min-height: 44px; }

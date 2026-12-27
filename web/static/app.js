@@ -112,7 +112,7 @@ async function home(message) {
   const board = el("section", { class: "board intro" },
     el("div", {},
       el("h1", {}, "Վարորդական քննություն"),
-      el("p", {}, "20 հարց, 30 րոպե։ Երկրորդ սխալից հետո քննությունն ավարտվում է։")),
+      el("p", {}, "20 հարց, 30 րոպե։ Հանձնելու համար թույլատրվում է 1 սխալ։")),
     data.demo.length ? el("div", { class: "crossroads" },
       el("h2", {}, "Խաչմերուկներ անիմացիայով"),
       el("ol", {}, ...data.demo.map((count, i) => el("li", {},
@@ -151,6 +151,7 @@ const choose = (choice) => guarded(async () => {
   try {
     const reply = await api("answer", { sid: exam.sid, index: view, choice });
     exam.result = reply.result;
+    exam.failed = reply.failed;
     if (!reply.answer) return renderResult();
     exam.answered[view] = reply.answer;
     reveal(reply.answer);
@@ -166,7 +167,14 @@ function next() {
   scrollTo(0, 0);
 }
 
+const finish = () => guarded(async () => {
+  exam.result = (await api("finish", { sid: exam.sid })).result;
+  renderResult();
+});
+
 async function quit() {
+  // Экзамен уже не сдан: выход показывает итог и ошибки, а не выбрасывает ответы.
+  if (exam.failed) return finish();
   if (exam.answered.length && !await ask("Դուրս գա՞լ քննությունից։ Պատասխանները չեն պահպանվի։")) return;
   remember(null);
   home();
@@ -382,6 +390,8 @@ function renderQuestion() {
       button.className = i === reply.correct ? "ok" : i === reply.choice ? "bad" : "";
     });
     cells[view].className = right ? "now ok" : "now bad";
+    const mistakes = exam.answered.filter((a) => a.choice !== a.correct).length;
+    const secondMistake = exam.failed && !right && mistakes === 2 && !exam.result;
 
     const details = scene && reply.scene ? scene.reveal(reply.scene) : null;
     const room = () => { scroll.style.paddingBottom = `${sheet.offsetHeight + 8}px`; };
@@ -395,7 +405,9 @@ function renderQuestion() {
     sheet.replaceChildren(
       el("div", { class: "verdict", role: "status" }, el("strong", {}, right ? "Ճիշտ է" : "Սխալ է"), ...(toggle ? [toggle] : [])),
       ...(right ? [] : [el("p", { class: "answer" }, "Ճիշտ պատասխանը՝ ", el("b", {}, `${reply.correct + 1}. ${question.answers[reply.correct]}`))]),
-      ...(details ? [details] : []), forward);
+      ...(secondMistake ? [el("p", { class: "failed" }, "Սա երկրորդ սխալն է։ Քննությունը հանձնված չէ, բայց կարող եք շարունակել թեստը։")] : []),
+      ...(details ? [details] : []),
+      secondMistake ? el("div", { class: "choice" }, el("button", { class: "plain", onclick: finish }, "Ավարտել"), forward) : forward);
     rising = setTimeout(() => {
       sheet.className = right ? "sheet ok" : "sheet bad";
       sheet.hidden = false;
@@ -429,7 +441,7 @@ const timeUp = () => guarded(async () => {
 });
 
 const REASONS = {
-  mistakes: "Թույլ եք տվել 2 սխալ։",
+  stopped: "Թեստն ավարտել եք մինչև վերջին հարցը։",
   time: "30 րոպեն ավարտվեց։",
   complete: "Պատասխանել եք բոլոր հարցերին։",
 };
@@ -466,7 +478,29 @@ addEventListener("keydown", (event) => {
   if (button) button.click();
 });
 
+// Кнопка под видео в чате открывает одну сцену: покрутить и посмотреть ещё раз.
+async function openScene(id) {
+  let data;
+  try {
+    data = await api("scene", { id });
+  } catch (error) {
+    if (error.code === "unauthorized") return signIn(error.bot);
+    return home(error.code === "unknown_scene" ? null : FAILED);
+  }
+  const scene = sceneView(data.setup, data.image);
+  const close = () => (telegram ? telegram.close() : home());
+  show(el("header", { class: "board top" }, el("button", { onclick: close }, "Փակել"), el("h1", {}, "Իրավիճակը 3D տեսքով"), el("span", { class: "timer" })),
+    el("section", { class: "task" },
+      el("div", { class: "media" }, scene.node),
+      el("div", { class: "work" }, el("div", { class: "scroll" }, el("h2", { class: "question" }, data.text), scene.reveal(data.scene)))));
+  app.className = "exam";
+  stopScene = scene.stop;
+  scene.play();
+}
+
 async function resume() {
+  const wanted = Number(new URLSearchParams(location.search).get("scene"));
+  if (wanted) return openScene(wanted);
   let sid = null;
   try { sid = sessionStorage.getItem(KEY); } catch { /* см. remember */ }
   if (!sid) return home();

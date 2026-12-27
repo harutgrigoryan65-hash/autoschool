@@ -53,6 +53,8 @@ web/start phone    # also for a phone in the same Wi-Fi network
 
 In production it runs as `autoschool-web` ([deploy/autoschool-web.service](deploy/autoschool-web.service)) behind an HTTPS reverse proxy to `127.0.0.1:8099`. Users are verified by the signature Telegram adds to a Mini App, and results go to the same database as in the bot. `web/scenes.json` with the crossroad scenes is not stored in git, just like the questions.
 
+The bot can also show the crossroad scenes in the chat: a picture with the question and a short video after the answer. The files `clips/<question id>.jpg` and `.mp4` are not stored in git. `SCENE_CLIPS` in `.env` decides who sees them: `off`, `admins` (default) or `all`.
+
 Tests: `python3 -m unittest tests.test_web_exam` and `node --test tests/scene.test.mjs`.
 
 ## Deployment
