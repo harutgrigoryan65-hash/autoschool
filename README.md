@@ -30,6 +30,7 @@ psql -d driving_bot -f deploy/schema.sql
 | `BOT_TOKEN` | bot token from @BotFather |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | PostgreSQL connection |
 | `SUPER_ADMIN_IDS` | comma-separated Telegram IDs of admins |
+| `WEB_APP_URL` | https address of the web exam; the bot shows its button only when this is set |
 | `GEMINI_API_KEY` | Gemini key (can also be set from the admin panel) |
 | `GEMINI_MODEL` | model name, e.g. `gemini-3.5-flash` |
 | `GEMINI_MAX_OUTPUT_TOKENS` | max length of an AI answer |
@@ -40,6 +41,19 @@ psql -d driving_bot -f deploy/schema.sql
 ## Admin panel
 
 The `/admin` command or the button in the personal account. Available only to IDs from `SUPER_ADMIN_IDS`.
+
+## Web exam
+
+`web/` is the same exam as a Telegram Mini App: animated 3D crossroads that can be turned with a finger, the original exam pictures and step-by-step explanations. It uses only the Python standard library.
+
+```bash
+web/start          # on this computer, without sign-in
+web/start phone    # also for a phone in the same Wi-Fi network
+```
+
+In production it runs as `autoschool-web` ([deploy/autoschool-web.service](deploy/autoschool-web.service)) behind an HTTPS reverse proxy to `127.0.0.1:8099`. Users are verified by the signature Telegram adds to a Mini App, and results go to the same database as in the bot. `web/scenes.json` with the crossroad scenes is not stored in git, just like the questions.
+
+Tests: `python3 -m unittest tests.test_web_exam` and `node --test tests/scene.test.mjs`.
 
 ## Deployment
 

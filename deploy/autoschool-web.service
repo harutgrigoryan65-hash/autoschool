@@ -1,0 +1,27 @@
+# /etc/systemd/system/autoschool-web.service
+[Unit]
+Description=Autoschool web exam (Telegram Mini App)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=autoschool
+Group=autoschool
+WorkingDirectory=/opt/autoschool/app
+Environment=TZ=Asia/Yerevan
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=WEB_PROD=1
+Environment=WEB_PORT=8099
+ExecStart=/opt/autoschool/app/.venv/bin/python web/server.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+MemoryMax=160M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

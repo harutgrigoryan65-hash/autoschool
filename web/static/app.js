@@ -1,0 +1,491 @@
+import { CAMERA, HEIGHT, WIDTH, drawList, orbit, paintCanvas, planScene, stepAt } from "/scene.js";
+
+const app = document.getElementById("app");
+const KEY = "exam-session";
+// Внутри Telegram вход, размер окна и жесты идут через его мост. В обычном браузере его нет.
+const telegram = window.Telegram?.WebApp?.initData ? window.Telegram.WebApp : null;
+const canUse = (version) => Boolean(telegram?.isVersionAtLeast?.(version));
+let exam = null;
+let view = 0;
+let endsAt = 0;
+let busy = false;
+let preferPhoto = false;
+let stopScene = () => {};
+let reveal = () => {};
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key in node) node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  node.append(...children.filter((c) => c !== null && c !== undefined));
+  return node;
+}
+
+async function api(path, body = {}) {
+  const response = await fetch(`/api/${path}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(telegram ? { "X-Telegram-Init-Data": telegram.initData } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(data.error), { code: data.error, bot: data.bot });
+  return data;
+}
+
+function remember(sid) {
+  try {
+    if (sid) sessionStorage.setItem(KEY, sid);
+    else sessionStorage.removeItem(KEY);
+  } catch { /* хранилище отключено: экзамен работает, но не переживёт обновление страницы */ }
+}
+
+function show(...nodes) {
+  stopScene();
+  stopScene = () => {};
+  app.className = "";
+  app.replaceChildren(...nodes);
+}
+
+// Во время экзамена Telegram переспрашивает, прежде чем закрыть окно.
+function guardClosing(on) {
+  if (!canUse("6.2")) return;
+  if (on) telegram.enableClosingConfirmation();
+  else telegram.disableClosingConfirmation();
+}
+
+const ask = (text) => canUse("6.2")
+  ? new Promise((resolve) => telegram.showConfirm(text, resolve))
+  : Promise.resolve(confirm(text));
+
+// Без подписи Telegram вопросы не отдаются. Подпись живёт сутки, потом окно надо открыть заново.
+function signIn(bot) {
+  exam = null;
+  show(el("section", { class: "board intro" }, el("div", {},
+    el("h1", {}, "Վարորդական քննություն"),
+    el("p", {}, telegram ? "Փակեք այս պատուհանը և նորից բացեք քննությունը բոտից։" : "Քննությունը բացվում է Telegram բոտից։")),
+  telegram || !bot ? null : el("a", { class: "primary link", href: `https://t.me/${bot}` }, "Բացել բոտը")));
+}
+
+const FAILED = "Սերվերը չի պատասխանում։ Ստուգեք, որ այն աշխատում է, և կրկին փորձեք։";
+const testName = () => (typeof exam.test === "string" ? `Խաչմերուկներ ${exam.test.slice(4)}` : `Թեստ ${exam.test}`);
+
+async function guarded(action) {
+  if (busy) return;
+  busy = true;
+  app.querySelector(".error")?.remove();
+  try {
+    await action();
+  } catch (error) {
+    if (error.code === "unauthorized") return signIn(error.bot);
+    if (error.code === "unknown_session") {
+      remember(null);
+      exam = null;
+      busy = false;
+      return home("Քննությունն այլևս հասանելի չէ։ Սկսեք նորից։");
+    }
+    (app.querySelector(".error-slot") || app).append(el("p", { class: "error", role: "alert" }, FAILED));
+  } finally {
+    busy = false;
+  }
+}
+
+const STATUS = { passed: "Հանձնված", attempted: "Փորձված" };
+
+async function home(message) {
+  exam = null;
+  guardClosing(false);
+  let data;
+  try {
+    data = await api("tests");
+  } catch (error) {
+    if (error.code === "unauthorized") return signIn(error.bot);
+    show(el("p", { class: "error", role: "alert" }, FAILED), el("button", { class: "plain", onclick: () => home() }, "Կրկին փորձել"));
+    return;
+  }
+  const board = el("section", { class: "board intro" },
+    el("div", {},
+      el("h1", {}, "Վարորդական քննություն"),
+      el("p", {}, "20 հարց, 30 րոպե։ Երկրորդ սխալից հետո քննությունն ավարտվում է։")),
+    data.demo.length ? el("div", { class: "crossroads" },
+      el("h2", {}, "Խաչմերուկներ անիմացիայով"),
+      el("ol", {}, ...data.demo.map((count, i) => el("li", {},
+        el("button", { class: "primary", "aria-label": `Խաչմերուկներ ${i + 1}, ${count} հարց`, onclick: () => start(`demo${i + 1}`) }, String(i + 1)))))) : null);
+  const progress = data.progress || {};
+  const list = el("ol", {}, ...data.tests.map((number) => {
+    const status = progress[number];
+    return el("li", {}, el("button", {
+      class: status || "",
+      "aria-label": `Թեստ ${number}${status ? `, ${STATUS[status]}` : ""}`,
+      onclick: () => start(number),
+    }, String(number)));
+  }));
+  const legend = data.tests.some((number) => progress[number])
+    ? el("p", { class: "legend", "aria-hidden": "true" }, ...Object.entries(STATUS).map(([status, text]) => el("span", { class: status }, text))) : null;
+  show(board, el("section", { class: "tests" }, el("h2", {}, "Ընտրեք թեստը"), ...(legend ? [legend] : []), list),
+    el("div", { class: "error-slot" }, message ? el("p", { class: "error", role: "alert" }, message) : null));
+}
+
+function load(state) {
+  exam = state;
+  endsAt = Date.now() + state.remaining * 1000;
+  remember(state.sid);
+}
+
+const start = (test) => guarded(async () => {
+  load(await api("start", { test }));
+  view = 0;
+  renderQuestion();
+  scrollTo(0, 0);
+});
+
+const choose = (choice) => guarded(async () => {
+  const picked = app.querySelectorAll(".answers button")[choice];
+  picked?.classList.toggle("picked", true);
+  try {
+    const reply = await api("answer", { sid: exam.sid, index: view, choice });
+    exam.result = reply.result;
+    if (!reply.answer) return renderResult();
+    exam.answered[view] = reply.answer;
+    reveal(reply.answer);
+  } finally {
+    picked?.classList.toggle("picked", false);
+  }
+});
+
+function next() {
+  if (exam.result) return renderResult();
+  view += 1;
+  renderQuestion();
+  scrollTo(0, 0);
+}
+
+async function quit() {
+  if (exam.answered.length && !await ask("Դուրս գա՞լ քննությունից։ Պատասխանները չեն պահպանվի։")) return;
+  remember(null);
+  home();
+}
+
+function clock() {
+  const left = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+  return { left, text: `${String(Math.floor(left / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")}` };
+}
+
+function photo(src) {
+  return el("img", {
+    class: "photo",
+    src,
+    alt: "Հարցի նկարը",
+    onerror: (event) => event.target.replaceWith(el("p", { class: "photo-error" }, "Նկարը չբեռնվեց։")),
+  });
+}
+
+// 3D-сцена и фото с экзамена в одной рамке, переключатель над ней. До ответа машины стоят
+// и мигают поворотниками. reveal() запускает проезд в той же рамке, экран не перестраивается.
+let knowsTurning = false;
+
+function sceneView(setup, image) {
+  let plan = planScene(setup);
+  const canvas = el("canvas", { role: "img", tabindex: "0", "aria-label": "Խաչմերուկը 3D տեսքով, պտտեք սլաքներով" });
+  const ctx = canvas.getContext("2d");
+  const photoLayer = image ? el("div", { class: "original" }, photo(image)) : null;
+  const play = el("button", { class: "plain play" });
+  let captions = [];
+  let chips = [];
+  let revealed = false;
+  let time = 0;
+  let last = 0;
+  let request = 0;
+  let blinking = 0;
+  let shown = null;
+
+  // Виден один шаг: тот, что сейчас едет. После проезда всех видна вся очередь.
+  // Пояснения лежат в одной ячейке друг на друге, поэтому высота панели не меняется.
+  const explain = (current) => {
+    if (shown === current) return;
+    shown = current;
+    captions.forEach((caption, i) => caption.classList.toggle("now", i === current));
+    chips.forEach((chip, i) => {
+      chip.classList.toggle("now", i === current);
+      chip.classList.toggle("done", i < current);
+    });
+  };
+  const draw = () => {
+    const width = canvas.clientWidth || WIDTH;
+    const scale = Math.min(2.5, window.devicePixelRatio || 1) * (width / WIDTH);
+    const pixels = Math.round(WIDTH * scale);
+    if (canvas.width !== pixels) {
+      canvas.width = pixels;
+      canvas.height = Math.round(HEIGHT * scale);
+    }
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    paintCanvas(ctx, drawList(plan, time, camera));
+    if (!revealed) return;
+    explain(stepAt(plan, time));
+    const label = request ? "Դադար" : time >= plan.duration ? "Կրկնել" : "Դիտել";
+    if (play.textContent !== label) play.textContent = label;
+  };
+
+  // Сцену крутят пальцем, мышью или стрелками.
+  let camera = CAMERA;
+  let grip = null;
+  let turning = 0;
+  const hint = el("p", { class: "hint", "aria-hidden": "true" }, "Պտտեք մատով");
+  const reset = el("button", { class: "reset", onclick: () => look(CAMERA) }, "Սկզբնական դիրք");
+  hint.hidden = knowsTurning;
+  reset.hidden = true;
+  const look = (next) => {
+    camera = next;
+    reset.hidden = camera === CAMERA;
+    if (camera !== CAMERA) hint.hidden = knowsTurning = true;
+    if (!request && !turning) turning = requestAnimationFrame(() => { turning = 0; draw(); });
+  };
+  canvas.addEventListener("pointerdown", (event) => {
+    if (grip || event.button) return;
+    grip = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener("pointermove", (event) => {
+    if (grip?.id !== event.pointerId) return;
+    const speed = Math.PI / (canvas.clientWidth || WIDTH);
+    look(orbit(camera, (grip.x - event.clientX) * speed, (event.clientY - grip.y) * speed));
+    grip = { id: grip.id, x: event.clientX, y: event.clientY };
+  });
+  for (const kind of ["pointerup", "pointercancel"]) canvas.addEventListener(kind, (event) => { if (grip?.id === event.pointerId) grip = null; });
+  canvas.addEventListener("keydown", (event) => {
+    const step = { ArrowLeft: [-0.2, 0], ArrowRight: [0.2, 0], ArrowUp: [0, 0.12], ArrowDown: [0, -0.12] }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    look(orbit(camera, ...step));
+  });
+
+  const pause = () => {
+    cancelAnimationFrame(request);
+    request = 0;
+  };
+  const tick = (now) => {
+    time = Math.min(plan.duration, time + Math.max(0, Math.min(0.1, (now - last) / 1000)));
+    last = now;
+    request = time >= plan.duration ? 0 : requestAnimationFrame(tick);
+    draw();
+  };
+  const run = () => {
+    if (time >= plan.duration) time = 0;
+    last = performance.now();
+    cancelAnimationFrame(request);
+    request = requestAnimationFrame(tick);
+    draw();
+  };
+
+  const view3d = el("button", {}, "3D տեսք");
+  const viewPhoto = el("button", {}, "Քննության նկարը");
+  const select = (toPhoto) => {
+    if (photoLayer) photoLayer.hidden = !toPhoto;
+    view3d.setAttribute("aria-pressed", String(!toPhoto));
+    viewPhoto.setAttribute("aria-pressed", String(toPhoto));
+    if (toPhoto && request) { pause(); draw(); }
+  };
+  view3d.addEventListener("click", () => { if (!revealed) preferPhoto = false; select(false); });
+  viewPhoto.addEventListener("click", () => { if (!revealed) preferPhoto = true; select(true); });
+  const start3d = () => { select(false); run(); };
+  play.addEventListener("click", () => {
+    if (request) { pause(); draw(); } else start3d();
+  });
+  // До ответа помним выбор ученика, после ответа всегда показываем анимацию.
+  select(Boolean(photoLayer) && preferPhoto);
+
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const resized = () => { if (!request) draw(); };
+  addEventListener("resize", resized);
+  return {
+    node: el("div", { class: "scene" },
+      photoLayer ? el("div", { class: "views", role: "group", "aria-label": "Նկարի տեսքը" }, view3d, viewPhoto) : null,
+      el("div", { class: "stage" }, canvas, hint, reset, photoLayer)),
+    begin: () => {
+      draw();
+      if (!calm) blinking = setInterval(() => { time += 0.2; draw(); }, 200);
+    },
+    reveal: (scene) => {
+      clearInterval(blinking);
+      plan = planScene(scene);
+      time = 0;
+      revealed = true;
+      captions = [
+        ...plan.steps.map((step, i) => el("p", {}, el("strong", {}, `${i + 1}. ${step.who}`), step.why)),
+        el("p", {}, ...plan.steps.map((step, i) => el("strong", {}, `${i + 1}. ${step.who}`))),
+      ];
+      chips = plan.steps.map((step, i) => el("button", {
+        class: "chip",
+        "aria-label": `Քայլ ${i + 1}. ${step.who}`,
+        onclick: () => { time = step.start; start3d(); },
+      }, String(i + 1)));
+      select(false);
+      draw();
+      return el("div", { class: "explain" },
+        el("div", { class: "captions", "aria-live": "polite" }, ...captions),
+        el("div", { class: "controls" }, ...chips, play));
+    },
+    play: () => { if (!calm) run(); },
+    stop: () => {
+      pause();
+      cancelAnimationFrame(turning);
+      clearInterval(blinking);
+      removeEventListener("resize", resized);
+    },
+  };
+}
+
+const SHEET_DELAY = 600;
+
+function renderQuestion() {
+  const question = exam.questions[view];
+  const count = exam.questions.length;
+  const timer = el("span", { class: "timer" }, clock().text);
+  const top = el("header", { class: "board top" },
+    el("button", { onclick: quit }, "Դուրս գալ"),
+    el("h1", {}, el("span", {}, `${testName()}. `), `Հարց ${view + 1}/${count}`),
+    timer);
+  const cells = exam.questions.map((_, i) => {
+    const a = exam.answered[i];
+    return el("li", { class: i === view ? "now" : a ? (a.choice === a.correct ? "ok" : "bad") : "" }, String(i + 1));
+  });
+  const strip = el("ol", { class: count > 25 ? "strip many" : "strip", "aria-hidden": "true" }, ...cells);
+  strip.style.setProperty("--count", count);
+
+  const buttons = question.answers.map((text, i) => el("button", { onclick: () => choose(i) },
+    el("b", {}, String(i + 1)), el("span", {}, text)));
+  const scene = question.setup ? sceneView(question.setup, question.image) : null;
+  const media = scene ? scene.node : question.image ? photo(question.image) : null;
+  const sheet = el("div", { class: "sheet", hidden: true });
+  const scroll = el("div", { class: "scroll" },
+    el("h2", { class: "question" }, question.text), el("div", { class: "answers" }, ...buttons),
+    el("div", { class: "error-slot", "aria-live": "polite" }));
+
+  show(top, strip, el("section", { class: media ? "task" : "task text-only" },
+    media ? el("div", { class: "media" }, media) : null,
+    el("div", { class: "work" }, scroll, sheet)));
+  app.className = "exam";
+  guardClosing(true);
+
+  // Ответ красится на своём месте, потом снизу выезжает панель. Сцена и ответы не двигаются.
+  let rising = 0;
+  reveal = (reply) => {
+    const right = reply.choice === reply.correct;
+    buttons.forEach((button, i) => {
+      button.disabled = true;
+      button.className = i === reply.correct ? "ok" : i === reply.choice ? "bad" : "";
+    });
+    cells[view].className = right ? "now ok" : "now bad";
+
+    const details = scene && reply.scene ? scene.reveal(reply.scene) : null;
+    const room = () => { scroll.style.paddingBottom = `${sheet.offsetHeight + 8}px`; };
+    const toggle = details ? el("button", { class: "toggle", "aria-expanded": "true", onclick: () => {
+      details.hidden = !details.hidden;
+      toggle.textContent = details.hidden ? "Բացատրությունը" : "Պատասխանները";
+      toggle.setAttribute("aria-expanded", String(!details.hidden));
+      room();
+    } }, "Պատասխանները") : null;
+    const forward = el("button", { class: "primary next", onclick: next }, exam.result ? "Տեսնել արդյունքը" : "Հաջորդ հարցը");
+    sheet.replaceChildren(
+      el("div", { class: "verdict", role: "status" }, el("strong", {}, right ? "Ճիշտ է" : "Սխալ է"), ...(toggle ? [toggle] : [])),
+      ...(right ? [] : [el("p", { class: "answer" }, "Ճիշտ պատասխանը՝ ", el("b", {}, `${reply.correct + 1}. ${question.answers[reply.correct]}`))]),
+      ...(details ? [details] : []), forward);
+    rising = setTimeout(() => {
+      sheet.className = right ? "sheet ok" : "sheet bad";
+      sheet.hidden = false;
+      room();
+      forward.focus({ preventScroll: true });
+      scene?.play();
+    }, SHEET_DELAY);
+  };
+
+  const ticking = setInterval(() => {
+    const { left, text } = clock();
+    timer.textContent = text;
+    timer.classList.toggle("low", left <= 300);
+    if (left === 0 && !exam.result) {
+      clearInterval(ticking);
+      timeUp();
+    }
+  }, 250);
+  stopScene = () => {
+    clearInterval(ticking);
+    clearTimeout(rising);
+    scene?.stop();
+  };
+  scene?.begin();
+}
+
+const timeUp = () => guarded(async () => {
+  load(await api("state", { sid: exam.sid }));
+  if (exam.result) renderResult();
+  else renderQuestion();
+});
+
+const REASONS = {
+  mistakes: "Թույլ եք տվել 2 սխալ։",
+  time: "30 րոպեն ավարտվեց։",
+  complete: "Պատասխանել եք բոլոր հարցերին։",
+};
+
+function renderResult() {
+  remember(null);
+  guardClosing(false);
+  const { passed, correct, total, reason } = exam.result;
+  const title = passed === null ? "Փորձնական թեստն ավարտվեց" : passed ? "Հանձնեցիք քննությունը" : "Չհանձնեցիք քննությունը";
+  const test = exam.test;
+  const board = el("section", { class: "board result" },
+    el("h1", {}, title),
+    el("p", {}, `${REASONS[reason]} Ճիշտ պատասխաններ՝ ${correct}, հարցեր՝ ${total}։`),
+    el("div", { class: "actions" },
+      el("button", { class: "primary", onclick: () => start(test) }, "Կրկնել թեստը"),
+      el("button", { class: "plain", onclick: () => home() }, "Ընտրել այլ թեստ")));
+
+  const wrong = exam.answered.map((a, i) => ({ ...a, q: exam.questions[i], i })).filter((a) => a.choice !== a.correct);
+  const table = wrong.length ? el("section", { class: "mistakes" }, el("h2", {}, "Սխալները"),
+    el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Հարցը"), el("th", {}, "Ձեր պատասխանը"), el("th", {}, "Ճիշտ պատասխանը"))),
+      el("tbody", {}, ...wrong.map(({ q, i, choice, correct: right }) => el("tr", {},
+        el("td", { "data-label": `Հարց ${i + 1}` }, q.text, q.image ? el("img", { src: q.image, alt: "", loading: "lazy" }) : null),
+        el("td", { class: "bad", "data-label": "Ձեր պատասխանը" }, q.answers[choice]),
+        el("td", { class: "ok", "data-label": "Ճիշտ պատասխանը" }, q.answers[right])))))) : null;
+  show(board, ...(table ? [table] : []), el("div", { class: "error-slot" }));
+  scrollTo(0, 0);
+}
+
+addEventListener("keydown", (event) => {
+  if (!exam || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+  const buttons = app.querySelectorAll(".answers button:enabled");
+  const button = buttons[Number(event.key) - 1];
+  if (button) button.click();
+});
+
+async function resume() {
+  let sid = null;
+  try { sid = sessionStorage.getItem(KEY); } catch { /* см. remember */ }
+  if (!sid) return home();
+  try {
+    load(await api("state", { sid }));
+  } catch {
+    remember(null);
+    return home();
+  }
+  if (exam.result) return renderResult();
+  view = Math.min(exam.answered.length, exam.questions.length - 1);
+  renderQuestion();
+}
+
+if (telegram) {
+  telegram.ready();
+  telegram.expand();
+  if (canUse("6.1")) telegram.setHeaderColor("#0b57a4");
+  // Иначе вращение сцены вниз сворачивает окно Telegram.
+  if (canUse("7.7")) telegram.disableVerticalSwipes();
+}
+resume();

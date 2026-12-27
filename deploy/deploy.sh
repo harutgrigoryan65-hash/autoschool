@@ -6,6 +6,8 @@ set -euo pipefail
 APP_DIR=/opt/autoschool/app
 APP_USER=autoschool
 SERVICE=autoschool-bot
+WEB_SERVICE=autoschool-web
+WEB_HEALTH=http://127.0.0.1:8099/health
 BRANCH="${1:-main}"
 
 cd "$APP_DIR"
@@ -25,6 +27,22 @@ else
 fi
 
 as_app .venv/bin/pip install -q -r requirements.txt
+
+# Сначала веб-экзамен: кнопка в боте не должна вести на неработающую страницу.
+if systemctl is-enabled -q "$WEB_SERVICE" 2>/dev/null; then
+    systemctl restart "$WEB_SERVICE"
+    for _ in $(seq 1 20); do
+        curl -fsS -m 2 -o /dev/null "$WEB_HEALTH" 2>/dev/null && break
+        sleep 1
+    done
+    if curl -fsS -m 2 -o /dev/null "$WEB_HEALTH"; then
+        echo "✅ $WEB_SERVICE запущен"
+    else
+        echo "❌ $WEB_SERVICE не отвечает, последние логи:"
+        journalctl -u "$WEB_SERVICE" -n 30 --no-pager -o cat
+        exit 1
+    fi
+fi
 
 systemctl restart "$SERVICE"
 for _ in $(seq 1 30); do

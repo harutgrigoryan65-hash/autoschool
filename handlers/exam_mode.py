@@ -80,7 +80,7 @@ async def _show_main_menu_in_place(callback: CallbackQuery) -> None:
     settings = get_greeting_settings()
     text = build_personal_cabinet_text(lang, user_id)
     photo = settings["photo"]
-    keyboard = get_main_menu_keyboard(lang)
+    keyboard = get_main_menu_keyboard(lang, callback.message.chat.type == "private")
 
     try:
         if photo:

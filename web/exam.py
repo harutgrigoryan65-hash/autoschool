@@ -1,0 +1,179 @@
+"""Логика веб-экзамена без привязки к серверу. Правила те же, что в боте."""
+
+import json
+import secrets
+import threading
+import time
+
+EXAM_SECONDS = 30 * 60
+MAX_WRONG = 2
+PASS_CORRECT = 18
+QUESTIONS_PER_TEST = 20
+SESSION_TTL = 2 * 60 * 60
+MAX_SESSIONS = 2000
+
+# Что видно на дороге ещё до ответа. Очередь проезда и пояснения сюда не входят.
+SETUP_KEYS = ("arms", "signs", "mainRoad", "lights", "tracks", "dirt", "wide", "ring")
+
+
+class ExamError(Exception):
+    """Ошибка запроса: неизвестный тест, чужая очередь вопроса и т.п."""
+
+
+class ExamStore:
+    def __init__(self, questions: list[dict], scenes: dict[str, dict], clock=time.time, on_finish=None):
+        self._clock = clock
+        self._on_finish = on_finish
+        self._lock = threading.Lock()
+        self._sessions: dict[str, dict] = {}
+        self._scenes = scenes
+        self._tests: dict[int, list[dict]] = {}
+        for question in questions:
+            self._tests.setdefault(int(question["test"]), []).append(question)
+        # Одинаковые вопросы из разных тестов показываем в наборах один раз.
+        unique = {}
+        for question in questions:
+            scene = scenes.get(str(question["id"]))
+            if scene is not None:
+                unique.setdefault((question["question"], json.dumps(scene, sort_keys=True)), question)
+        crossroads = list(unique.values())
+        self._demo = [crossroads[i:i + QUESTIONS_PER_TEST] for i in range(0, len(crossroads), QUESTIONS_PER_TEST)]
+
+    def tests(self) -> dict:
+        numbers = sorted(n for n, items in self._tests.items() if len(items) >= QUESTIONS_PER_TEST)
+        return {"tests": numbers, "demo": [len(items) for items in self._demo]}
+
+    def start(self, test, user=None) -> dict:
+        demo = {f"demo{i}": items for i, items in enumerate(self._demo, 1)}
+        if isinstance(test, str) and test in demo:
+            questions = demo[test]
+        elif type(test) is int and len(self._tests.get(test, [])) >= QUESTIONS_PER_TEST:
+            questions = self._tests[test][:QUESTIONS_PER_TEST]
+        else:
+            raise ExamError("unknown_test")
+
+        now = self._clock()
+        sid = secrets.token_urlsafe(24)
+        with self._lock:
+            self._drop_old(now)
+            self._sessions[sid] = {
+                "test": test, "user": user, "questions": questions,
+                "answers": [], "started": now, "ended": None, "saved": False,
+            }
+        return self.state(sid, user)
+
+    def state(self, sid, user=None) -> dict:
+        with self._lock:
+            session = self._get(sid, user)
+            reply = {
+                "sid": sid,
+                "test": session["test"],
+                "questions": [
+                    {
+                        "text": q["question"],
+                        "answers": q["answers"],
+                        "image": q.get("image"),
+                        "setup": self._setup(q),
+                    }
+                    for q in session["questions"]
+                ],
+                "answered": [self._reveal(session, i) for i in range(len(session["answers"]))],
+                "remaining": self._remaining(session),
+                "result": self._result(session),
+            }
+        self._save(session, reply["result"])
+        return reply
+
+    def answer(self, sid, index, choice, user=None) -> dict:
+        with self._lock:
+            session = self._get(sid, user)
+            reply = self._take(session, index, choice)
+        self._save(session, reply["result"])
+        return reply
+
+    def _take(self, session: dict, index, choice) -> dict:
+        if self._result(session):
+            return {"answer": None, "result": self._result(session)}
+        if type(index) is not int or index != len(session["answers"]):
+            raise ExamError("wrong_question")
+        if type(choice) is not int or not 0 <= choice < len(session["questions"][index]["answers"]):
+            raise ExamError("wrong_choice")
+        session["answers"].append(choice)
+        if self._reason(session):
+            session["ended"] = self._clock()
+        return {"answer": self._reveal(session, index), "result": self._result(session)}
+
+    def _save(self, session: dict, result: dict | None) -> None:
+        """Один раз отдаёт итог настоящего теста наружу. База может отвечать долго, поэтому вне замка."""
+        if not self._on_finish or not result or type(session["test"]) is not int:
+            return
+        with self._lock:
+            if session["saved"]:
+                return
+            session["saved"] = True
+        self._on_finish(session["user"], session["test"], result)
+
+    def _get(self, sid, user=None) -> dict:
+        session = self._sessions.get(sid) if isinstance(sid, str) else None
+        if session is None or session["user"] != user:
+            raise ExamError("unknown_session")
+        return session
+
+    def _drop_old(self, now: float) -> None:
+        for sid in [s for s, v in self._sessions.items() if now - v["started"] > SESSION_TTL]:
+            del self._sessions[sid]
+        while len(self._sessions) >= MAX_SESSIONS:
+            del self._sessions[next(iter(self._sessions))]
+
+    def _remaining(self, session: dict) -> int:
+        now = session["ended"] or self._clock()
+        return max(0, int(EXAM_SECONDS - (now - session["started"])))
+
+    def _setup(self, question: dict) -> dict | None:
+        """Сцена до ответа: дорога, знаки и машины, без очереди проезда и пояснений."""
+        scene = self._scenes.get(str(question["id"]))
+        if not scene or not scene.get("vehicles"):
+            return None
+        setup = {key: scene[key] for key in SETUP_KEYS if key in scene}
+        # В файле машины записаны по очереди проезда, порядок в ответе не должен её выдавать.
+        setup["vehicles"] = sorted(scene["vehicles"], key=lambda v: v["id"])
+        return setup
+
+    def _reveal(self, session: dict, index: int) -> dict:
+        question = session["questions"][index]
+        return {
+            "choice": session["answers"][index],
+            "correct": question["correct"],
+            "scene": self._scenes.get(str(question["id"])),
+        }
+
+    @staticmethod
+    def _wrong(session: dict) -> int:
+        return sum(a != q["correct"] for a, q in zip(session["answers"], session["questions"]))
+
+    def _reason(self, session: dict) -> str | None:
+        # В пробном наборе лимита ошибок нет: там важно досмотреть все сцены.
+        if type(session["test"]) is int and self._wrong(session) >= MAX_WRONG:
+            return "mistakes"
+        if len(session["answers"]) == len(session["questions"]):
+            return "complete"
+        if self._remaining(session) == 0:
+            return "time"
+        return None
+
+    def _result(self, session: dict) -> dict | None:
+        reason = self._reason(session)
+        if reason is None:
+            return None
+        wrong = self._wrong(session)
+        correct = len(session["answers"]) - wrong
+        passed = None
+        if type(session["test"]) is int:
+            passed = reason == "complete" and correct >= PASS_CORRECT and wrong < MAX_WRONG
+        return {
+            "reason": reason,
+            "passed": passed,
+            "correct": correct,
+            "wrong": wrong,
+            "total": len(session["questions"]),
+        }

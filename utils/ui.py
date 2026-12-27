@@ -42,7 +42,7 @@ async def _resolve_menu_payload(message: Message, user_id: int | None) -> tuple[
 async def send_main_menu(message: Message, user_id: int | None = None) -> None:
     settings, lang, text = await _resolve_menu_payload(message, user_id)
     photo = settings["photo"]
-    keyboard = get_start_menu_keyboard(lang)
+    keyboard = get_start_menu_keyboard(lang, message.chat.type == "private")
 
     if not photo:
         await message.answer(text, reply_markup=keyboard)
@@ -61,7 +61,7 @@ async def send_main_menu(message: Message, user_id: int | None = None) -> None:
 async def send_cabinet_menu(message: Message, user_id: int | None = None) -> None:
     settings, lang, text = await _resolve_menu_payload(message, user_id)
     photo = settings["photo"]
-    keyboard = get_cabinet_menu_keyboard(lang)
+    keyboard = get_cabinet_menu_keyboard(lang, message.chat.type == "private")
 
     if not photo:
         await message.answer(text, reply_markup=keyboard)

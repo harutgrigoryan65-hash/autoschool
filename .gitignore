@@ -16,6 +16,7 @@ __pycache__/
 # Тесты (вопросы) — не публикуются
 AllTests/
 all_questions.json
+web/scenes.json
 fetch_and_parse.py
 
 # Личные заметки и разовые скрипты

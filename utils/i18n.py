@@ -26,6 +26,11 @@ _TRANSLATIONS: dict[str, dict[LangCode, str]] = {
         "ru": "📝 Экзамен",
         "en": "📝 Exam",
     },
+    "menu_web_exam": {
+        "hy": "🚦 Քննություն 3D անիմացիայով",
+        "ru": "🚦 Экзамен с 3D-анимацией",
+        "en": "🚦 Exam with 3D animation",
+    },
     "menu_duel": {
         "hy": "⚔️ 1v1 Մինի խաղ",
         "ru": "⚔️ 1v1 Мини-игра",

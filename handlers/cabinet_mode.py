@@ -35,7 +35,7 @@ async def _show_main_in_place(callback: CallbackQuery, lang: str) -> None:
     greeting = get_greeting_settings()
     text = build_personal_cabinet_text(lang, user_id)
     photo = greeting["photo"]
-    keyboard = get_start_menu_keyboard(lang)
+    keyboard = get_start_menu_keyboard(lang, callback.message.chat.type == "private")
 
     try:
         if photo:
@@ -219,7 +219,7 @@ async def open_cabinet_menu(callback: CallbackQuery) -> None:
     greeting = get_greeting_settings()
     text = build_personal_cabinet_text(lang, user_id)
     photo = greeting["photo"]
-    keyboard = get_cabinet_menu_keyboard(lang)
+    keyboard = get_cabinet_menu_keyboard(lang, callback.message.chat.type == "private")
     
     try:
         if photo:

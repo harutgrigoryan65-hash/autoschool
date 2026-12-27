@@ -30,3 +30,7 @@ if not BOT_TOKEN:
 
 if not all([DB_NAME, DB_USER, DB_PASSWORD]):
     raise RuntimeError("Не найдены DB_NAME / DB_USER / DB_PASSWORD в .env")
+
+# Веб-версия экзамена (Telegram Mini App). Без адреса https:// кнопки в боте нет.
+WEB_APP_URL = os.getenv("WEB_APP_URL", "").strip()
+BOT_USERNAME = os.getenv("BOT_USERNAME", "armdriveBOT").strip().lstrip("@")

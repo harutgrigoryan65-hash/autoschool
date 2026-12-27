@@ -1,0 +1,15 @@
+#!/bin/sh
+# Запускает пробную веб-версию экзамена. Ничего не устанавливает.
+# Если час никто не заходит, сервер выключается сам.
+#   web/start         только на этом компьютере
+#   web/start phone   ещё и для телефона в той же сети Wi-Fi
+cd "$(dirname "$0")/.." || exit 1
+command -v python3 >/dev/null || { echo "Не найден python3"; exit 1; }
+[ -f all_questions.json ] || { echo "Нет файла all_questions.json"; exit 1; }
+if [ "$1" = "phone" ]; then
+  WEB_PHONE_IP=$(ipconfig getifaddr en0 || ipconfig getifaddr en1)
+  [ -n "$WEB_PHONE_IP" ] || { echo "Компьютер не подключён к Wi-Fi"; exit 1; }
+  WEB_PORT=${WEB_PORT:-8098}
+  export WEB_PHONE_IP WEB_PORT
+fi
+exec python3 web/server.py
