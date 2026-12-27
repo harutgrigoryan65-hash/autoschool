@@ -7,7 +7,6 @@ from datetime import datetime, timedelta, timezone
 from contextlib import suppress
 
 from aiogram import F, Router
-from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -47,6 +46,8 @@ from utils.ui import answer_with_photo, build_personal_cabinet_text, send_main_m
 router = Router()
 
 EXAM_SESSIONS: dict[int, dict] = {}
+# Последний вопрос в чате: когда приходит следующий, этот удаляется.
+QUESTION_MESSAGES: dict[int, int] = {}
 LAST_EXAM_RESULTS: dict[int, dict] = {}
 WRONG_REVIEW_SESSIONS: dict[int, dict] = {}
 EXAM_TEST_LIST_STATE: dict[int, dict[str, int | str]] = {}
@@ -577,15 +578,18 @@ async def _send_exam_question(callback: CallbackQuery, session: dict) -> None:
     can_use_ai = _can_use_ai(user_id)
     keyboard = _build_exam_answers_keyboard(idx, len(q["answers"]), show_ai_button=can_use_ai)
 
-    # Очищаем предыдущее сообщение с вопросом/результатом, чтобы не было "каши" в чате.
-    await _safe_delete_callback_message(callback)
+    # Сначала новый вопрос, потом убираем прежний: в чате всегда один вопрос и нет пустой паузы.
+    sent = await send_scene(callback.message, q, text, keyboard) if has_clip(q, user_id) else None
+    if not sent and q.get("image"):
+        sent = await answer_with_photo(callback.message, q["image"], text, keyboard)
+    elif not sent:
+        sent = await callback.message.answer(text, reply_markup=keyboard)
 
-    if has_clip(q, user_id) and await send_scene(callback.message, q, text, keyboard):
-        return
-    if q.get("image"):
-        await answer_with_photo(callback.message, q["image"], text, keyboard)
-    else:
-        await callback.message.answer(text, reply_markup=keyboard)
+    old = {callback.message.message_id, QUESTION_MESSAGES.get(user_id)} - {None, sent.message_id}
+    QUESTION_MESSAGES[user_id] = sent.message_id
+    for message_id in old:
+        with suppress(Exception):
+            await callback.bot.delete_message(callback.message.chat.id, message_id)
 
 
 async def _start_exam(callback: CallbackQuery, state: FSMContext, test_number: int) -> None:
@@ -664,6 +668,7 @@ async def _finish_exam(callback: CallbackQuery, user_id: int, state: FSMContext,
         reply_markup=_build_exam_finish_keyboard(session["test_number"], has_wrong=bool(wrong_items)),
     )
     EXAM_SESSIONS.pop(user_id, None)
+    QUESTION_MESSAGES.pop(user_id, None)
     await state.clear()
 
 
@@ -933,12 +938,12 @@ async def wrong_review_close(callback: CallbackQuery) -> None:
     await _show_main_menu_in_place(callback)
 
 
-@router.callback_query(StateFilter(ExamFlow.in_progress), F.data.startswith("exam_ans:"))
+@router.callback_query(F.data.startswith("exam_ans:"))
 async def handle_exam_answer(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
     user_id = callback.from_user.id
-    session, moved = _sync_exam_session(user_id)
+    session, _ = _sync_exam_session(user_id)
     if not session:
         await callback.message.answer("Այս թեստն արդեն ավարտված է կամ չի սկսվել։")
         await state.clear()
@@ -953,12 +958,9 @@ async def handle_exam_answer(callback: CallbackQuery, state: FSMContext) -> None
     selected = int(selected_str)
 
     if question_index != session["current_question"]:
-        if moved:  # на сайте ушли дальше этого вопроса
-            await _send_exam_question(callback, session)
-        return
-
-    if question_index in session["answers"]:
-        await callback.answer("Դուք արդեն պատասխանել եք", show_alert=True)
+        # Старый вопрос из чата или на сайте ушли дальше: убираем его и показываем текущий.
+        session["awaiting_manual_next"] = False
+        await _send_exam_question(callback, session)
         return
 
     q = session["questions"][question_index]
@@ -1044,7 +1046,7 @@ async def handle_exam_answer(callback: CallbackQuery, state: FSMContext) -> None
         session["awaiting_manual_next"] = True
 
 
-@router.callback_query(StateFilter(ExamFlow.in_progress), F.data == "exam_next")
+@router.callback_query(F.data == "exam_next")
 async def exam_next_manual(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     user_id = callback.from_user.id
@@ -1055,23 +1057,20 @@ async def exam_next_manual(callback: CallbackQuery, state: FSMContext) -> None:
 
     if _is_exam_finished(session):
         await _finish_exam(callback, user_id, state, _get_finish_reason(session))
-        return
-
-    if not session.get("awaiting_manual_next"):
-        await callback.answer("Նախ պատասխանեք հարցին", show_alert=True)
+        await _safe_delete_callback_message(callback)
         return
 
     session["awaiting_manual_next"] = False
     await _send_exam_question(callback, session)
 
 
-@router.callback_query(StateFilter(ExamFlow.in_progress), F.data.startswith("exam_advice:"))
+@router.callback_query(F.data.startswith("exam_advice:"))
 async def exam_advice(callback: CallbackQuery) -> None:
     await callback.answer()
 
     user_id = callback.from_user.id
     settings = get_gemini_settings()
-    session = EXAM_SESSIONS.get(user_id)
+    session, _ = _sync_exam_session(user_id)
 
     if not session:
         await callback.message.answer("Քննությունը չի սկսվել։")
@@ -1137,12 +1136,12 @@ async def exam_advice(callback: CallbackQuery) -> None:
         await callback.message.answer(text, reply_markup=keyboard)
 
 
-@router.callback_query(StateFilter(ExamFlow.in_progress), F.data.startswith("exam_back_q:"))
+@router.callback_query(F.data.startswith("exam_back_q:"))
 async def exam_back_to_question(callback: CallbackQuery) -> None:
     await callback.answer()
 
     user_id = callback.from_user.id
-    session = EXAM_SESSIONS.get(user_id)
+    session, _ = _sync_exam_session(user_id)
     if not session:
         await callback.message.answer("Քննությունը չի սկսվել։")
         return
@@ -1168,11 +1167,11 @@ async def exam_back_to_question(callback: CallbackQuery) -> None:
         await callback.message.answer(text, reply_markup=keyboard)
 
 
-@router.callback_query(StateFilter(ExamFlow.in_progress), F.data.startswith("exam_dl:"))
+@router.callback_query(F.data.startswith("exam_dl:"))
 async def exam_download_ai(callback: CallbackQuery) -> None:
     await callback.answer()
     user_id = callback.from_user.id
-    session = EXAM_SESSIONS.get(user_id)
+    session, _ = _sync_exam_session(user_id)
     if not session:
         await callback.answer("Քննությունը չի սկսվել։", show_alert=True)
         return
@@ -1244,13 +1243,13 @@ async def exam_download_ai(callback: CallbackQuery) -> None:
         await callback.answer(f"Error: {str(e)[:50]}", show_alert=True)
 
 
-@router.callback_query(StateFilter(ExamFlow.in_progress), F.data.startswith("exam_wrong_ai:"))
+@router.callback_query(F.data.startswith("exam_wrong_ai:"))
 async def exam_wrong_ai_advice(callback: CallbackQuery) -> None:
     await callback.answer()
 
     user_id = callback.from_user.id
     settings = get_gemini_settings()
-    session = EXAM_SESSIONS.get(user_id)
+    session, _ = _sync_exam_session(user_id)
 
     if not session:
         await callback.message.answer("Քննությունը չի սկսվել։")
@@ -1319,7 +1318,7 @@ async def exam_wrong_ai_advice(callback: CallbackQuery) -> None:
     )
 
 
-@router.callback_query(StateFilter(ExamFlow.in_progress), F.data == "exam_finish_now")
+@router.callback_query(F.data == "exam_finish_now")
 async def finish_exam_now(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer("Քննությունն ավարտվեց")
     user_id = callback.from_user.id
@@ -1330,6 +1329,7 @@ async def finish_exam_now(callback: CallbackQuery, state: FSMContext) -> None:
         return
 
     await _finish_exam(callback, user_id, state, "🛑 Պատճառ՝ ավարտվել է օգտատիրոջ հրահանգով")
+    await _safe_delete_callback_message(callback)
 
 
 @router.callback_query(F.data == "exam_exit")

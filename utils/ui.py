@@ -19,13 +19,13 @@ def build_personal_cabinet_text(lang: str, user_id: int | None = None) -> str:
     return f"{text}\n\n{tr('settings_ai_left', lang, count=ai_quota)}"
 
 
-async def answer_with_photo(message: Message, photo: str, text: str, keyboard) -> None:
+async def answer_with_photo(message: Message, photo: str, text: str, keyboard) -> Message:
     """Вопрос с фото. Если фото по ссылке не открылось, вопрос всё равно приходит, но текстом."""
     try:
-        await message.answer_photo(photo=photo, caption=text, reply_markup=keyboard)
+        return await message.answer_photo(photo=photo, caption=text, reply_markup=keyboard)
     except TelegramBadRequest as exc:
         print(f"[PHOTO] {photo}: {exc}", flush=True)
-        await message.answer(f"{text}\n\n⚠️ Նկարը հասանելի չէ։", reply_markup=keyboard)
+        return await message.answer(f"{text}\n\n⚠️ Նկարը հասանելի չէ։", reply_markup=keyboard)
 
 
 async def _resolve_menu_payload(message: Message, user_id: int | None) -> tuple[dict, str, str]:

@@ -114,7 +114,10 @@ test("у траекторий и отметок правильные ссылк�
     for (const way of scene.ways || []) {
       const car = scene.vehicles.find((v) => v.id === (way.by || "you"));
       assert.ok(car, `${id}: некому ехать`);
-      assert.ok(Math.hypot(car.x - way.via[0][0], car.y - way.via[0][1]) < 1, `${id}: траектория начинается не у машины`);
+      // Начало у машины или там, где она остановилась на прошлом шаге.
+      const starts = [[car.x, car.y], ...scene.ways.filter((other) => other !== way).map((other) => other.via.at(-1))];
+      const near = ([x, y]) => Math.hypot(x - way.via[0][0], y - way.via[0][1]) < 1;
+      assert.ok(way.ask?.length === 0 ? starts.some(near) : near(starts[0]), `${id}: траектория начинается не у машины`);
     }
   }
 });

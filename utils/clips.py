@@ -59,16 +59,16 @@ async def _deliver(path: Path, send):
     return await send(FSInputFile(path))
 
 
-async def send_scene(message: Message, question: dict, text: str, keyboard: InlineKeyboardMarkup) -> bool:
-    """Вопрос с картинкой 3D-сцены. False: не получилось, нужно обычное фото."""
+async def send_scene(message: Message, question: dict, text: str, keyboard: InlineKeyboardMarkup) -> Message | None:
+    """Вопрос с картинкой 3D-сцены. None: не получилось, нужно обычное фото."""
     path = CLIPS / f"{int(question['id'])}.jpg"
     try:
         sent = await _deliver(path, lambda file: message.answer_photo(photo=file, caption=text, reply_markup=keyboard))
         _sent[path] = sent.photo[-1].file_id
-        return True
+        return sent
     except Exception as exc:
         print(f"[CLIP] {path.name}: {exc}", flush=True)
-        return False
+        return None
 
 
 async def play_scene(message: Message, question: dict, text: str, keyboard: InlineKeyboardMarkup) -> bool:

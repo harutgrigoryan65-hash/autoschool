@@ -16,7 +16,7 @@ MAX_SESSIONS = 2000
 # Что видно на дороге ещё до ответа. Очередь проезда и пояснения сюда не входят.
 SETUP_KEYS = (
     "arms", "signs", "mainRoad", "lights", "tracks", "dirt", "wide", "ring", "road", "rural", "line", "median",
-    "zebra", "stopline", "paint", "boards", "props", "cop", "bridge", "rail", "train", "gate", "flash",
+    "zebra", "stopline", "paint", "boards", "props", "cop", "bridge", "rail", "rails", "train", "plain", "gate", "flash",
 )
 
 
@@ -241,7 +241,10 @@ class ExamStore:
         # Порядок в ответе не должен выдавать ни то, ни другое.
         setup["vehicles"] = sorted(scene["vehicles"], key=lambda v: v["id"])
         if scene.get("ways"):
-            setup["ways"] = sorted(scene["ways"], key=lambda way: (way.get("label", ""), way["via"]))
+            # ask: что рисовать до ответа, если сама траектория показывает, где остановиться.
+            ways = [{**way, "via": way.get("ask", way["via"])} for way in scene["ways"]]
+            shown = [{key: value for key, value in way.items() if key != "ask"} for way in ways if way["via"]]
+            setup["ways"] = sorted(shown, key=lambda way: (way.get("label", ""), way["via"]))
         return setup
 
     def _reveal(self, session: dict, index: int) -> dict:

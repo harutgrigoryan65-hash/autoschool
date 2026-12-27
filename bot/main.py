@@ -4,7 +4,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
 
-from bot.activity_middleware import ActivityMiddleware
+from bot.activity_middleware import ActivityMiddleware, OnePressMiddleware
 from handlers import router as main_router
 from config import BOT_TOKEN
 
@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 def create_dispatcher() -> Dispatcher:
     dp = Dispatcher()
     dp.message.middleware(ActivityMiddleware())
+    dp.callback_query.middleware(OnePressMiddleware())
     dp.callback_query.middleware(ActivityMiddleware())
     dp.include_router(main_router)
     return dp

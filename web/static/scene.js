@@ -464,7 +464,7 @@ function ground({ scene, half, edge, arms, tracks }) {
 
   const crossed = scene.vehicles.filter((v) => v.type === "people").map((v) => v.at);
   for (const arm of arms) {
-    if ((scene.dirt || []).includes(arm)) continue;
+    if (scene.plain || (scene.dirt || []).includes(arm)) continue;
     const a = ARMS[arm];
     const side = right(neg(a));
     const bar = (d1, d2, o1, o2) => add2([[d1, o1], [d2, o1], [d2, o2], [d1, o2]]
@@ -507,11 +507,13 @@ function ground({ scene, half, edge, arms, tracks }) {
 
   for (const item of scene.paint || []) painted(item, add2, h);
   if (scene.rail !== undefined) {
-    const y = scene.rail;
-    add2(rect(-FAR, y - 17, FAR, y + 17), "#8f8578");
-    add2(rect(-h, y - 17, h, y + 17), "#6d6a67");
-    for (let x = -480; x < 480; x += 13) if (Math.abs(x + 3) > h) add2(rect(x, y - 13, x + 6, y + 13), "#6b5644");
-    for (const o of [-8, 8]) add2(rect(-FAR, y + o - 1.2, FAR, y + o + 1.2), "#d3d7da");
+    for (let i = 0; i < (scene.rails || 1); i++) {
+      const y = scene.rail - i * 34;
+      add2(rect(-FAR, y - 17, FAR, y + 17), "#8f8578");
+      add2(rect(-h, y - 17, h, y + 17), "#6d6a67");
+      for (let x = -480; x < 480; x += 13) if (Math.abs(x + 3) > h) add2(rect(x, y - 13, x + 6, y + 13), "#6b5644");
+      for (const o of [-8, 8]) add2(rect(-FAR, y + o - 1.2, FAR, y + o + 1.2), "#d3d7da");
+    }
   }
   for (const y of scene.road ? scene.zebra || [] : []) for (let x = -h + 4; x < h - 4; x += 11) add2(rect(x, y - 10, x + 6, y + 10), "#ffffff");
 
@@ -868,10 +870,16 @@ function design(code) {
     outline = square(22, 7.5); put(square(21, 6.5), arg === "blue" ? BLUE : "#ffffff"); text("ԳՅՈՒՄՐԻ", 7.4, arg === "blue" ? "#ffffff" : INK);
     if (kind === "townend") put([[-20, 5.6], [-17.4, 6.4], [20, -5.6], [17.4, -6.4]], "#e23b2e");
   } else if (kind === "railx") {
+    // railx:2 переезд через несколько путей, под крестом ещё один угол.
+    if (arg) for (const [w, fill, l] of [[3.4, RED, 17], [2, "#ffffff", 15.4]]) for (const m of [-1, 1]) {
+      const [c, d] = [Math.cos(0.42), Math.sin(0.42)];
+      const [x, y] = [m * l * c, 12 + l * d];
+      put([[0, 12 - w * 1.1], [x + m * w * d, y - w * c], [x - m * w * d, y + w * c], [0, 12 + w * 1.1]], fill);
+    }
     outline = null; for (const q of [0.42, -0.42]) { const [c, d] = [Math.cos(q), Math.sin(q)]; const bar = (l, w) => [[-l * c - w * d, -l * d + w * c], [l * c - w * d, l * d + w * c], [l * c + w * d, l * d - w * c], [-l * c + w * d, -l * d - w * c]]; put(bar(17, 3.4), RED); put(bar(15.4, 2), "#ffffff"); }
   } else if (kind === "yield") { outline = [[-14, -10], [14, -10], [0, 14]]; put(outline, RED); put([[-7.8, -6.4], [7.8, -6.4], [0, 7]], "#ffffff"); }
   else if (kind === "main") { outline = circle(14, 0, 0, 4); put(circle(12.8, 0, 0, 4), "#ffffff"); put(circle(8.8, 0, 0, 4), "#f7bf00"); }
-  else if (kind === "stop") { outline = circle(14, 0, 0, 8); put(circle(12.8, 0, 0, 8), RED); text("STOP", 8.4, "#ffffff"); }
+  else if (kind === "stop") { outline = circle(14, 0, 0, 8); put(circle(12.8, 0, 0, 8), RED); if (arg) { text("ԿԱՆԳ", 7.6, "#ffffff", -3.2); text("STOP", 5.4, "#ffffff", 5.4); } else text("STOP", 8.4, "#ffffff"); }
   else if (kind === "ring") { put(circle(13), BLUE); for (let i = 0; i < 3; i++) { const q = (i * 2 * Math.PI) / 3; const at = (a, d) => [Math.cos(q + a) * d, Math.sin(q + a) * d]; put([at(0, 9), at(-0.6, 9), at(-1.2, 9), at(-1.2, 6.2), at(-0.6, 6.2), at(0, 6.2)], "#ffffff"); put([at(-1.15, 11), at(-1.15, 4.4), at(-1.85, 7.8)], "#ffffff"); } }
   else if (kind === "dead") {
     outline = square(13); put(square(12), BLUE); put(square(1.8, 9.5), "#ffffff");
@@ -905,7 +913,7 @@ function board(plan, item) {
   const K = 1.02;
   const shapes = [];
   const list = item.k.split(" ").map(design);
-  const tall = list.map(({ outline }) => outline ? Math.max(...outline.map((q) => q[1])) - Math.min(...outline.map((q) => q[1])) : 18);
+  const tall = list.map(({ outline }, i) => outline ? Math.max(...outline.map((q) => q[1])) - Math.min(...outline.map((q) => q[1])) : item.k.split(" ")[i] === "railx:2" ? 33 : 18);
   let v = 0;
   const top = 18 + tall.reduce((sum, q) => sum + q + 1.5, 0) * K;
   const pole = solid(([x, y, z]) => [base[0] + x, base[1] + y, z], [-1, 1, 1, 0], [-1, 1, 1, top], paint("#8b939a"));
@@ -931,7 +939,7 @@ function board(plan, item) {
 }
 
 // Фигурка человека. arms: out в стороны, fwd правая вперёд, up правая вверх; face: куда смотрит.
-function person(x, y, { face: to = "S", arms = "", shirt = "#c33d4a", legs = "#2b3138", k = 1.25, cap } = {}) {
+function person(x, y, { face: to = "S", arms = "", shirt = "#c33d4a", legs = "#2b3138", k = 1.25, cap, flag } = {}) {
   const f = DIRS[to];
   const side = right(f);
   const place = ([u, v, z]) => [...add(add([x, y], f, u * k), side, v * k), z * k];
@@ -941,7 +949,8 @@ function person(x, y, { face: to = "S", arms = "", shirt = "#c33d4a", legs = "#2
   if (arms === "out") for (const m of [-1, 1]) shapes.push(...solid(([u, v, z]) => place([u, m * 8 + v, z]), [-1, 1, 5, 15], [-1, 1, 5, 17.4], paint(shirt)));
   if (arms === "fwd") limb([1, 14, 1, 15], [1, 14, 1, 17.4]);
   if (arms === "up") shapes.push(...solid(([u, v, z]) => place([u, v + 4, z]), [-1, 1, 1, 15], [-1, 1, 1, 27], paint(shirt)));
-  if (arms === "fwd" || (arms === "out" && cap)) shapes.push(...solid(([u, v, z]) => place(arms === "fwd" ? [u + 14, v, z] : [u, v + 13, z]), [-1, 6, 0.8, 15.6], [-1, 6, 0.8, 17], paint("#ffffff")));
+  if (arms === "fwd" || (arms === "out" && cap && !flag)) shapes.push(...solid(([u, v, z]) => place(arms === "fwd" ? [u + 14, v, z] : [u, v + 13, z]), [-1, 6, 0.8, 15.6], [-1, 6, 0.8, 17], paint("#ffffff")));
+  if (flag) shapes.push(...solid(([u, v, z]) => place([u, v - 17, z]), [0, 0.6, 5, 6], [0, 0.6, 5, 17], paint("#e02020")));
   const head = place([0, 0, 21]);
   if (depth(head) > NEAR) {
     const [cx, cy] = project(head);
@@ -999,8 +1008,10 @@ function crossing(plan, t) {
   }
   if (scene.train) {
     for (let i = -4; i <= 4; i++) {
-      const place = ([u, v, z]) => [i * 88 + u, y + v, z];
-      out.push({ key: depth([i * 88, y, 0]), shapes: [...solid(place, [-42, 42, 9, 3], [-42, 42, 9, 6], paint("#23272b")), ...solid(place, [-42, 42, 11, 6], [-42, 42, 11, 34], paint(i % 2 ? "#7d5a46" : "#5c6f7d"))] });
+      // train: true стоит поперёк дороги, число: левый край поезда, после ответа он уезжает вправо.
+      const x = scene.train === true ? i * 88 : scene.train + 42 + (i + 4) * 88 + (plan.steps.length ? travelled(t) * 0.45 : 0);
+      const place = ([u, v, z]) => [x + u, y + v, z];
+      out.push({ key: depth([x, y, 0]), shapes: [...solid(place, [-42, 42, 9, 3], [-42, 42, 9, 6], paint("#23272b")), ...solid(place, [-42, 42, 11, 6], [-42, 42, 11, 34], paint(i % 2 ? "#7d5a46" : "#5c6f7d"))] });
     }
   }
   return out;

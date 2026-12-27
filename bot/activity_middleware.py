@@ -9,6 +9,25 @@ from config import SUPER_ADMIN_IDS
 from utils.db import upsert_user_presence
 
 
+class OnePressMiddleware(BaseMiddleware):
+    """Пока нажатие обрабатывается, повторное нажатие той же кнопки пропускается."""
+
+    def __init__(self) -> None:
+        self._busy: set[tuple] = set()
+
+    async def __call__(self, handler, event: CallbackQuery, data: dict):
+        message_id = event.message.message_id if event.message else event.inline_message_id
+        key = (event.from_user.id, message_id, (event.data or "").split(":")[0])
+        if key in self._busy:
+            await event.answer()
+            return None
+        self._busy.add(key)
+        try:
+            return await handler(event, data)
+        finally:
+            self._busy.discard(key)
+
+
 class ActivityMiddleware(BaseMiddleware):
     _UPDATE_INTERVAL_SECONDS = 20.0
     _last_presence_update: dict[int, float] = {}

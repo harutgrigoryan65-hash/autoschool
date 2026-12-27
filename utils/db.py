@@ -1,8 +1,10 @@
 import json
+import queue
 import random
 import threading
 import time
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 import psycopg
 
@@ -27,14 +29,51 @@ def _normalize_language_code(language_code: str | None) -> str:
     return "hy"
 
 
-def get_connection() -> psycopg.Connection:
-    return psycopg.connect(
-        host=DB_HOST,
-        port=DB_PORT,
-        dbname=DB_NAME,
-        user=DB_USER,
-        password=DB_PASSWORD,
-    )
+# Новое подключение на сервере занимает 50-200 мс, поэтому свободные ждут следующего запроса.
+_IDLE_CONNECTIONS: "queue.LifoQueue[tuple[psycopg.Connection, float]]" = queue.LifoQueue(maxsize=4)
+_CHECK_AFTER_SECONDS = 20.0
+
+
+def _take_connection() -> psycopg.Connection:
+    while True:
+        try:
+            conn, used_at = _IDLE_CONNECTIONS.get_nowait()
+        except queue.Empty:
+            return psycopg.connect(
+                host=DB_HOST,
+                port=DB_PORT,
+                dbname=DB_NAME,
+                user=DB_USER,
+                password=DB_PASSWORD,
+            )
+        if time.monotonic() - used_at < _CHECK_AFTER_SECONDS:
+            return conn
+        try:  # за время простоя базу могли перезапустить
+            conn.execute("SELECT 1")
+            conn.rollback()
+            return conn
+        except psycopg.Error:
+            conn.close()
+
+
+@contextmanager
+def get_connection() -> Iterator[psycopg.Connection]:
+    conn = _take_connection()
+    try:
+        yield conn
+        conn.commit()
+    except BaseException:
+        try:
+            conn.rollback()
+        except psycopg.Error:
+            conn.close()
+        raise
+    finally:
+        if not conn.closed:
+            try:
+                _IDLE_CONNECTIONS.put_nowait((conn, time.monotonic()))
+            except queue.Full:
+                conn.close()
 
 
 def _ensure_schema_once(key: str, statements: list[str]) -> None:

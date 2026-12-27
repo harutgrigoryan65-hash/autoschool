@@ -134,6 +134,12 @@ class ExamTests(unittest.TestCase):
         self.assertNotEqual(setup["ways"], ways)
         self.assertEqual(store.tests()["demo"], [])
 
+    def test_arrow_before_answer_does_not_show_where_to_stop(self):
+        ways = [{"via": [[22, 160], [22, 78]], "ask": [[22, 160], [22, 118]]}, {"via": [[22, 78], [22, -130]], "ask": []}]
+        full = {"ways": ways, "steps": [], "vehicles": [{"id": "you", "x": 22, "y": 160}]}
+        setup = ExamStore([], {"1": full})._setup({"id": 1})
+        self.assertEqual(setup["ways"], [{"via": [[22, 160], [22, 118]]}])
+
     def test_exam_goes_on_after_second_mistake(self):
         sid = self.store.start(1)["sid"]
         self.assertFalse(self.store.answer(sid, 0, 0)["failed"])

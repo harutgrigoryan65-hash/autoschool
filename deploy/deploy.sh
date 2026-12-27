@@ -44,6 +44,13 @@ if systemctl is-enabled -q "$WEB_SERVICE" 2>/dev/null; then
     fi
 fi
 
+# Перезапуск бота это около 10 секунд молчания в чате, поэтому только когда менялся его код.
+if [ "$before" != "$after" ] && systemctl is-active -q "$SERVICE" \
+    && ! as_app git diff --name-only "$before" "$after" | grep -qvE '^(web|tests|deploy)/|\.md$'; then
+    echo "✅ $SERVICE не менялся, работает дальше"
+    exit 0
+fi
+
 systemctl restart "$SERVICE"
 for _ in $(seq 1 30); do
     journalctl -u "$SERVICE" --since "-30s" -o cat | grep -q "Run polling" && break
