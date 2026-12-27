@@ -22,7 +22,7 @@ from utils.db import (
 )
 from utils.gemini import ask_gemini_advice, format_advice_html, format_advice_plain
 from utils.i18n import tr
-from utils.ui import send_main_menu
+from utils.ui import answer_with_photo, send_main_menu
 
 router = Router()
 
@@ -316,7 +316,7 @@ async def _send_question(target: Message, question: dict, index: int, user_id: i
     show_ai = await _cached_user_can_use_ai(uid) if uid else False
     keyboard = build_answers_keyboard(question, index, show_ai_button=show_ai)
     if question.get("image"):
-        await target.answer_photo(photo=question["image"], caption=text, reply_markup=keyboard)
+        await answer_with_photo(target, question["image"], text, keyboard)
     else:
         await target.answer(text, reply_markup=keyboard)
 
@@ -354,7 +354,7 @@ async def _edit_question_message(callback: CallbackQuery, question: dict, index:
             # иначе Telegram оставляет старое фото при edit_caption и картинка может быть неактуальной.
             if need_photo:
                 await _safe_delete_message(callback.message)
-                await callback.message.answer_photo(photo=question["image"], caption=text, reply_markup=keyboard)
+                await answer_with_photo(callback.message, question["image"], text, keyboard)
             else:
                 if has_photo:
                     await _safe_delete_message(callback.message)
@@ -371,11 +371,7 @@ async def _edit_question_message(callback: CallbackQuery, question: dict, index:
             pass
 
         if need_photo:
-            await callback.message.answer_photo(
-                photo=question["image"],
-                caption=text,
-                reply_markup=keyboard,
-            )
+            await answer_with_photo(callback.message, question["image"], text, keyboard)
         else:
             await callback.message.answer(text, reply_markup=keyboard)
         return
@@ -389,11 +385,7 @@ async def _edit_question_message(callback: CallbackQuery, question: dict, index:
             pass
 
         if need_photo:
-            await callback.message.answer_photo(
-                photo=question["image"],
-                caption=text,
-                reply_markup=keyboard,
-            )
+            await answer_with_photo(callback.message, question["image"], text, keyboard)
         else:
             await callback.message.answer(text, reply_markup=keyboard)
         return

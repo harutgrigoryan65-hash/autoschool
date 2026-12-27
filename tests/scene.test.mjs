@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { CAMERA, bodies, bodiesAt, collide, drawList, orbit, planScene, stepAt, toSvg, touch } from "../web/static/scene.js";
+import { CAMERA, bodies, bodiesAt, collide, drawList, orbit, planScene, shown, stepAt, toSvg, touch } from "../web/static/scene.js";
 
 const file = new URL("../web/scenes.json", import.meta.url);
 const scenes = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {
@@ -20,6 +20,8 @@ for (const [id, scene] of Object.entries(scenes)) {
   test(`${id}: машины не сталкиваются`, () => {
     for (let t = 0; t <= plan.duration + 3; t += 0.04) {
       plan.vehicles.forEach((a, i) => plan.vehicles.slice(i + 1).forEach((b) => {
+        // Пробный проезд идёт вместо самой машины, поэтому сравниваем только тех, кто сейчас виден.
+        if (!shown(a, t) || !shown(b, t)) return;
         assert.ok(!collide(a, b, t), `${a.id} и ${b.id} в ${t.toFixed(2)} c`);
       }));
     }
@@ -31,7 +33,7 @@ for (const [id, scene] of Object.entries(scenes)) {
       assert.equal(stepAt(plan, step.go), i);
       for (const v of plan.vehicles.filter((v) => v.order === i + 1)) {
         for (const b of bodies(v, step.end)) {
-          if (v.type !== "people") assert.ok(Math.max(Math.abs(b.x), Math.abs(b.y)) > plan.edge, `${v.id} ещё на перекрёстке`);
+          if (v.type !== "people" && v.path.halt === undefined) assert.ok(Math.max(Math.abs(b.x), Math.abs(b.y)) > plan.edge, `${v.id} ещё на перекрёстке`);
         }
       }
     });
@@ -56,13 +58,15 @@ function yields(scene, a, b) {
   if (scene.ring) return a.on === undefined && b.on !== undefined;
   const lights = scene.lights && !Object.values(scene.lights).includes("blink") ? scene.lights : null;
   if (lights && lights[a.from] && lights[b.from]) {
-    const rank = { green: 0, "red-right": 1, red: 2 };
-    const difference = rank[lights[a.from]] - rank[lights[b.from]];
+    const rank = (light) => (light.startsWith("green") ? 0 : light.startsWith("red-") ? 1 : 2);
+    const difference = rank(lights[a.from]) - rank(lights[b.from]);
     if (difference) return difference > 0;
   } else if (scene.signs || scene.dirt) {
     const minor = (v) => ["yield", "stop"].includes(scene.signs?.[v.from]) || Boolean(scene.dirt?.includes(v.from));
     if (minor(a) !== minor(b)) return minor(a);
   }
+  // Разворот на равнозначных дорогах уступает всем.
+  if ((a.from === a.to) !== (b.from === b.to)) return a.from === a.to;
   if ((a.type === "tram") !== (b.type === "tram")) return b.type === "tram";
   if (isRight(a, b)) return true;
   return isOpposite(a, b) && a.path.turn === "left" && b.path.turn !== "left";
@@ -81,9 +85,11 @@ function pathsCross(plan, a, b) {
 }
 
 for (const [id, scene] of Object.entries(scenes)) {
+  // У регулировщика, на дороге без перекрёстка и у машин, уже въехавших на перекрёсток, свои правила.
+  if (scene.cop || scene.road) continue;
   test(`${id}: очередь совпадает с правилами`, () => {
     const plan = planScene(scene);
-    const moving = plan.vehicles.filter((v) => v.order);
+    const moving = plan.vehicles.filter((v) => v.order && !v.trial && v.path.halt === undefined && !(v.back < 0));
     for (const a of moving) {
       for (const b of moving) {
         if (a === b || a.order > b.order || !yields(scene, a, b) || !pathsCross(plan, a, b)) continue;
@@ -92,6 +98,39 @@ for (const [id, scene] of Object.entries(scenes)) {
     }
   });
 }
+
+test("у траекторий и отметок правильные ссылки", () => {
+  for (const [id, scene] of Object.entries(scenes)) {
+    const ids = scene.vehicles.map((v) => v.id);
+    assert.equal(new Set(ids).size, ids.length, `${id}: повтор id`);
+    const used = [];
+    for (const step of scene.steps) {
+      for (const name of [...(step.go || []), ...(step.flags || [])]) assert.ok(ids.includes(name), `${id}: нет ${name}`);
+      if (step.ways || step.flags) assert.equal(typeof step.ok, "boolean", id);
+      assert.ok((step.go || step.ways || step.flags).length && step.who, `${id}: пустой шаг`);
+      used.push(...(step.ways || []));
+    }
+    assert.deepEqual(used.sort((a, b) => a - b), (scene.ways || []).map((_, i) => i), `${id}: не все траектории разобраны`);
+    for (const way of scene.ways || []) {
+      const car = scene.vehicles.find((v) => v.id === (way.by || "you"));
+      assert.ok(car, `${id}: некому ехать`);
+      assert.ok(Math.hypot(car.x - way.via[0][0], car.y - way.via[0][1]) < 1, `${id}: траектория начинается не у машины`);
+    }
+  }
+});
+
+test("до ответа траектории белые, после ответа зелёные и красные", () => {
+  const scene = {
+    road: true, vehicles: [{ id: "you", type: "car", color: "orange", x: 22, y: 90 }],
+    ways: [{ via: [[22, 90], [22, -90]] }, { via: [[22, 90], [22, 40], [-22, 0], [-22, -60]] }],
+  };
+  const fills = (plan, t) => new Set(drawList(plan, t).map((i) => i.fill));
+  const before = fills(planScene(scene), 1);
+  assert.ok(!before.has("#27c267") && !before.has("#f0373f"));
+  const plan = planScene({ ...scene, steps: [{ ways: [0], ok: true, who: "a", why: "" }, { ways: [1], ok: false, who: "b", why: "" }] });
+  const after = fills(plan, plan.duration);
+  assert.ok(after.has("#27c267") && after.has("#f0373f"));
+});
 
 test("до ответа нет номеров и стрелок, машины стоят", () => {
   for (const scene of Object.values(scenes)) {

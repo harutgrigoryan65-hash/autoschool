@@ -192,7 +192,7 @@ let knowsTurning = false;
 
 function sceneView(setup, image) {
   let plan = planScene(setup);
-  const canvas = el("canvas", { role: "img", tabindex: "0", "aria-label": "Խաչմերուկը 3D տեսքով, պտտեք սլաքներով" });
+  const canvas = el("canvas", { role: "img", tabindex: "0", "aria-label": "Իրավիճակը 3D տեսքով, պտտեք սլաքներով" });
   const ctx = canvas.getContext("2d");
   const photoLayer = image ? el("div", { class: "original" }, photo(image)) : null;
   const play = el("button", { class: "plain play" });

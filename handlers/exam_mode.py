@@ -36,7 +36,7 @@ from utils.db import (
 )
 from utils.gemini import ask_gemini_advice, format_advice_html, format_advice_plain
 from utils.i18n import tr
-from utils.ui import build_personal_cabinet_text, send_main_menu
+from utils.ui import answer_with_photo, build_personal_cabinet_text, send_main_menu
 
 router = Router()
 
@@ -536,7 +536,7 @@ async def _send_exam_question(callback: CallbackQuery, session: dict) -> None:
     await _safe_delete_callback_message(callback)
 
     if q.get("image"):
-        await callback.message.answer_photo(photo=q["image"], caption=text, reply_markup=keyboard)
+        await answer_with_photo(callback.message, q["image"], text, keyboard)
     else:
         await callback.message.answer(text, reply_markup=keyboard)
 
@@ -827,7 +827,7 @@ async def exam_view_wrong(callback: CallbackQuery) -> None:
     keyboard = _build_wrong_review_keyboard()
 
     if q.get("image"):
-        await callback.message.answer_photo(photo=q["image"], caption=text, reply_markup=keyboard)
+        await answer_with_photo(callback.message, q["image"], text, keyboard)
     else:
         await callback.message.answer(text, reply_markup=keyboard)
 
@@ -857,7 +857,7 @@ async def wrong_review_navigate(callback: CallbackQuery) -> None:
         # чтобы исключить ситуацию со "старой" картинкой после edit_caption.
         if q.get("image"):
             await _safe_delete_callback_message(callback)
-            await callback.message.answer_photo(photo=q["image"], caption=text, reply_markup=keyboard)
+            await answer_with_photo(callback.message, q["image"], text, keyboard)
         else:
             if callback.message.photo:
                 await _safe_delete_callback_message(callback)

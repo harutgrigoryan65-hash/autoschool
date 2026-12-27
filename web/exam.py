@@ -13,7 +13,10 @@ SESSION_TTL = 2 * 60 * 60
 MAX_SESSIONS = 2000
 
 # Что видно на дороге ещё до ответа. Очередь проезда и пояснения сюда не входят.
-SETUP_KEYS = ("arms", "signs", "mainRoad", "lights", "tracks", "dirt", "wide", "ring")
+SETUP_KEYS = (
+    "arms", "signs", "mainRoad", "lights", "tracks", "dirt", "wide", "ring", "road", "rural", "line", "median",
+    "zebra", "stopline", "paint", "boards", "props", "cop", "bridge", "rail", "train", "gate", "flash",
+)
 
 
 class ExamError(Exception):
@@ -34,10 +37,15 @@ class ExamStore:
         unique = {}
         for question in questions:
             scene = scenes.get(str(question["id"]))
-            if scene is not None:
+            if scene is not None and self._is_crossroad(scene):
                 unique.setdefault((question["question"], json.dumps(scene, sort_keys=True)), question)
         crossroads = list(unique.values())
         self._demo = [crossroads[i:i + QUESTIONS_PER_TEST] for i in range(0, len(crossroads), QUESTIONS_PER_TEST)]
+
+    @staticmethod
+    def _is_crossroad(scene: dict) -> bool:
+        """Перекрёсток с очередью проезда. Остальные сцены встречаются только внутри тестов."""
+        return not scene.get("road") and not scene.get("ways") and not scene.get("cop")
 
     def tests(self) -> dict:
         numbers = sorted(n for n, items in self._tests.items() if len(items) >= QUESTIONS_PER_TEST)
@@ -135,8 +143,11 @@ class ExamStore:
         if not scene or not scene.get("vehicles"):
             return None
         setup = {key: scene[key] for key in SETUP_KEYS if key in scene}
-        # В файле машины записаны по очереди проезда, порядок в ответе не должен её выдавать.
+        # В файле машины записаны по очереди проезда, а траектории начиная с разрешённых.
+        # Порядок в ответе не должен выдавать ни то, ни другое.
         setup["vehicles"] = sorted(scene["vehicles"], key=lambda v: v["id"])
+        if scene.get("ways"):
+            setup["ways"] = sorted(scene["ways"], key=lambda way: (way.get("label", ""), way["via"]))
         return setup
 
     def _reveal(self, session: dict, index: int) -> dict:

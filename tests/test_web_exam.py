@@ -94,6 +94,17 @@ class ExamTests(unittest.TestCase):
         self.assertIsNone(questions[1]["setup"])
         self.assertIsNone(questions[5]["setup"])
 
+    def test_ways_before_answer_do_not_show_the_right_one(self):
+        ways = [{"via": [[22, 78], [22, -110]]}, {"via": [[22, 78], [-110, -22]]}, {"via": [[22, 78], [110, 22]]}]
+        steps = [{"ways": [0], "ok": True, "who": "a", "why": "b"}, {"ways": [1, 2], "ok": False, "who": "c", "why": "d"}]
+        full = {"road": True, "waits": ["x"], "ways": ways, "steps": steps, "vehicles": [{"id": "you", "x": 22, "y": 78}]}
+        store = ExamStore(make_questions(1, 20, 1), {"1": full})
+        setup = store.start(1)["questions"][0]["setup"]
+        self.assertEqual(set(setup), {"road", "ways", "vehicles"})
+        self.assertEqual(setup["ways"], sorted(ways, key=lambda way: way["via"]))
+        self.assertNotEqual(setup["ways"], ways)
+        self.assertEqual(store.tests()["demo"], [])
+
     def test_second_mistake_ends_exam(self):
         sid = self.store.start(1)["sid"]
         self.store.answer(sid, 0, 0)
